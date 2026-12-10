@@ -1,0 +1,21 @@
+# ---- 第三方参考仓库（只读副本，用 README 里的地址自行克隆）----
+/refs/
+
+# ---- 你的另一个独立仓库（Dik-910/bms-node）----
+/bms-node/
+
+# ---- 本地助手数据 ----
+/.workbuddy/
+
+# ---- Simulink 编译缓存与临时产物 ----
+/simulink/slprj/
+*.slxc
+*.autosave
+*.asv
+
+# ---- 系统垃圾 ----
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- 说明：out/ 里的波形与 CSV 是交付物，保留 ----
