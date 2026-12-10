@@ -159,7 +159,7 @@ build_joint_model        % 生成 bms_dcdc_joint.slx
 ```matlab
 cd simulink
 build_fsbb_auto          % 复制 FSBB.slx → fsbb_vref_auto.slx，替换 PI/PWM 为代码块
-probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_vref_steps.{png,csv,mat}
+probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_vref_steps.png/.csv
 validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
 ```
 
