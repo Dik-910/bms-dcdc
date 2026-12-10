@@ -11,7 +11,9 @@ BMS 侧固件来自 Dik910`/bms-node`，DC-DC 侧的参考实现来自 `gemesa/s
 ```
 bms-dcdc/
 ├── bms-node/                  BMS 从控节点固件（你的仓库，未改动）
-├── docs/can_protocol.md       BMS ↔ DC-DC 应用层协议（三端共享的唯一真源）
+├── docs/
+│   ├── can_protocol.md        BMS ↔ DC-DC 应用层协议（三端共享的唯一真源）
+│   └── HANDOVER.md            **交接文档**：现状、未完成项、下一步怎么做
 ├── tools/
 │   ├── can_codec.py           协议编解码**基准实现**（Python）
 │   └── check_protocol.py      跨语言核对：MATLAB 出的帧必须与 Python 逐字节一致
@@ -22,8 +24,14 @@ bms-dcdc/
 │   ├── verify_protocol.m      用固定工况产出命令帧，供 Python 核对
 │   ├── fcn/                   模型里的四个 MATLAB Function 模块源码
 │   └── out/                   仿真结果（波形 PNG + 10Hz 降采样 CSV）
+├── FSBB.slx                   四开关参考模型（CSDN 来源，块名含换行会崩 MATLAB，别直接开）
+├── FSBB_fixed.slx             修好块名的版本（**用这个**，见 HANDOVER §4）
+│                              上面两个是第三方来源，仅本地保留，不随仓库分发
 └── refs/                      参考仓库（未纳入版本库，获取方式见下）
 ```
+
+> **先读 [`docs/HANDOVER.md`](docs/HANDOVER.md)。** 它写清了哪些东西真能跑、哪些是半成品，
+> 以及 `FSBB.slx` 为什么会把 MATLAB 打崩（根因是 18 个块名里含换行符）。
 
 | 参考仓库                                            | 位置                                         | 用来做什么                                                                      |
 | ----------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------- |
