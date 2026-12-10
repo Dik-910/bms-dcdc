@@ -1,5 +1,20 @@
-function [ilim_chg, ilim_dsg, vref, alive, prot, frame] = BMSCore(soc, vbat, ibat, t, alive_cmd)
+function [ilim_chg, ilim_dsg, vref, alive, prot, frame, mode] = BMSCore(soc, vbat, ibat, t, alive_cmd, vref_cmd)
 %BMS_CORE BMS protection/derating -> dynamic Vref -> CAN command frame.
+%
+% vref_cmd is the bus voltage requested by the upper computer (CAN byte b5).
+% The BMS does not pick the converter's internal PI or mode by itself; it
+% clamps the request into the pack's safe envelope and reports the conversion
+% mode implied by Vref vs Vbat. The DC-DC slave still owns the local mode
+% decision and the PI gains (see Ctrl.m).
+%
+% Mode is VOLTAGE-RATIO based, not power-direction based:
+%   BUCK  Vref < Vbat - hyst   (bus below pack)
+%   BOOST Vref > Vbat + hyst   (bus above pack)
+%   MIX   |Vref - Vbat| <= hyst (four-switch transition band)
+% A 42 V pack on a 60 V bus is BOOST both when discharging and when the
+% charger pushes current backwards through the same stage. Charging at 12 V
+% would be BOOST too (12 -> 42). Tying the mode to charge/discharge direction,
+% as the first version did, cannot express a bus below the pack voltage.
 %
 % Byte layout identical to docs/can_protocol.md section 3 and to
 % tools/can_codec.py:pack_cmd, verified by tools/check_protocol.py.
@@ -21,7 +36,9 @@ N_CELL        = 13;     % 13 series cells
 VC_OV         = 3.65;   % cell over-voltage threshold (V)
 I_CHG_MAX     = 10;     % full-scale charge limit (A)
 I_DSG_MAX     = 20;     % full-scale discharge limit (A)
-VREF_BUS      = 60;     % target bus voltage (V)
+VREF_MAX      = 127.5;  % b5 is uint8 at 0.5 V/LSB
+MODE_HYST     = 1.5;    % V, BUCK/BOOST -> MIX boundary
+MODE_HYST_W   = 3.0;    % V, MIX -> BUCK/BOOST release (wider = no chatter)
 SOC_OV        = 0.95;   % over-charge trip
 SOC_UV        = 0.10;   % over-discharge trip
 SOC_DERATE    = 0.15;   % derating starts here
@@ -31,13 +48,18 @@ I_DSG_FLOOR   = 4;      % floor (A): keeps SOC falling linearly so the 10% trip
 DIR_DEADBAND  = 0.5;    % A
 SOC_HYST      = 0.01;   % trip release hysteresis
 
-persistent alive_ctr dir_chg ov_lat uv_lat
+persistent alive_ctr dir_chg ov_lat uv_lat mode_lat
 if isempty(alive_ctr)
     alive_ctr = 0;
     dir_chg   = 0;      % 0 = discharging, 1 = charging
     ov_lat    = 0;
     uv_lat    = 0;
+    mode_lat  = 0;      % 0 = not chosen yet
 end
+
+% ---- requested bus voltage, quantized to the CAN b5 resolution ----
+vref_q = min(max(vref_cmd, 0), VREF_MAX);
+vref_q = round(vref_q * 2) / 2;
 
 vcell = vbat / N_CELL;
 
@@ -94,19 +116,47 @@ else
     ilim_dsg = I_DSG_MAX;
 end
 
-% ---- reference value: hold the bus target unless the active limit is zero ----
+% ---- conversion mode: Vref vs measured pack voltage, with hysteresis ----
+% A wide-range bus can be below the pack (BUCK), above it (BOOST), or so
+% close that both bridges must switch (MIX). Power direction does not select
+% the mode: the same BOOST stage carries charge current backwards in
+% regenerative/charger operation.
+if mode_lat == 0
+    if vref_q < vbat - MODE_HYST
+        mode_lat = 1;
+    elseif vref_q > vbat + MODE_HYST
+        mode_lat = 2;
+    else
+        mode_lat = 3;
+    end
+elseif mode_lat == 3
+    if vref_q > vbat + MODE_HYST_W
+        mode_lat = 2;
+    elseif vref_q < vbat - MODE_HYST_W
+        mode_lat = 1;
+    end
+else
+    if vref_q > vbat + MODE_HYST
+        mode_lat = 2;
+    elseif vref_q < vbat - MODE_HYST
+        mode_lat = 1;
+    elseif abs(vref_q - vbat) <= MODE_HYST
+        mode_lat = 3;
+    end
+end
+
+% ---- reference value: hold the requested target unless the active limit is zero ----
 if dir_chg
     stop = (ilim_chg <= 0);
-    mode = 1;                                % BUCK, charging
 else
     stop = (ilim_dsg <= 0);
-    mode = 2;                                % BOOST, discharging
 end
 if stop
     vref = 0;
     mode = 0;                                % STOP
 else
-    vref = VREF_BUS;
+    vref = vref_q;
+    mode = mode_lat;                         % 1 BUCK / 2 BOOST / 3 MIX
 end
 
 % ---- alive counter only advances while the BMS is alive ----

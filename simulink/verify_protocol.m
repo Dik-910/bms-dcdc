@@ -13,13 +13,16 @@ if ~isfolder(fileparts(outFile))
 end
 
 cases = {
-    % 名称        soc    vbat  ibat
-    'charge_ok',  0.50,  42.0, -5.0
-    'dischg_ok',  0.50,  42.0,  5.0
-    'derate',     0.125, 41.0,  5.0
-    'under_v',    0.06,  40.0,  5.0
-    'over_soc',   0.97,  47.0, -5.0
-    'cell_ov',    0.60,  47.6, -5.0
+    % 名称        soc    vbat  ibat   vref
+    'charge_ok',  0.50,  42.0, -5.0,  60
+    'dischg_ok',  0.50,  42.0,  5.0,  60
+    'derate',     0.125, 41.0,  5.0,  60
+    'under_v',    0.06,  40.0,  5.0,  60
+    'over_soc',   0.97,  47.0, -5.0,  60
+    'cell_ov',    0.60,  47.6, -5.0,  60
+    'buck_24v',   0.50,  42.0,  5.0,  24
+    'buck_12v',   0.50,  42.0,  5.0,  12
+    'mix_42v',    0.50,  42.0,  5.0,  42
     };
 
 fid = fopen(outFile, 'w');
@@ -30,8 +33,8 @@ c = onCleanup(@() fclose(fid));
 
 for i = 1:size(cases, 1)
     clear BMSCore
-    [ichg, idsg, vref, alive, prot, frame] = ...
-        BMSCore(cases{i, 2}, cases{i, 3}, cases{i, 4}, 0, 1);
+    [ichg, idsg, vref, alive, prot, frame, mode] = ...
+        BMSCore(cases{i, 2}, cases{i, 3}, cases{i, 4}, 0, 1, cases{i, 5});
     fprintf(fid, '%-10s %s | ilim_chg=%6.2f ilim_dsg=%6.2f vref=%6.2f alive=%2d prot=0x%02X\n', ...
         cases{i, 1}, sprintf('%02X ', frame), ichg, idsg, vref, alive, prot);
 end

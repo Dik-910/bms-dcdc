@@ -10,15 +10,15 @@
 
 | 模块 | 状态 | 说明 |
 |---|---|---|
-| CAN 协同协议（BMS ↔ DC-DC） | ✅ 完成并验证 | 8 字节命令帧 + CRC-8/J1850，MATLAB 与 Python 双实现**逐字节一致**（7/7 用例） |
-| 系统级联合仿真（平均化功率级） | ✅ 完成并验证 | 放电 / 充电 / 心跳丢失三场景，波形和数据都在 `simulink/out/` |
+| CAN 协同协议（BMS ↔ DC-DC） | ✅ 完成并验证 | 8 字节命令帧 + CRC-8/J1850，MATLAB 与 Python 双实现**逐字节一致**（10/10 用例，含 BUCK/MIX 模式字节） |
+| 系统级联合仿真（平均化功率级） | ✅ 完成并验证 | 放电 / 充电 / 心跳丢失 / 动态母线四场景，波形和数据都在 `simulink/out/` |
 | 参考仓库下载 | ✅ 完成 | 5 个仓库在 `refs/`，**未纳入版本库**（第三方代码） |
 | GitHub 仓库 | ✅ 已建并推送 | 历史已清洗，`bms-dcdc.txt` 已从所有提交中移除 |
-| **开关级四开关模型（BMS + 真实 MOSFET）** | ❌ **未完成** | 只做到"把参考模型修好、验证能加块能仿真"，联合集成没做 |
+| **开关级四开关模型（真实 MOSFET）** | ✅ 完成并验证 | `fsbb_switching.slx`，5 个稳态工况 + 60→12 V 切换，误差 ≤1.3%，无直通 |
 | bms-node 固件侧 CAN 代码 | ❌ 未开始 | 协议只在仿真侧实现 |
 | 硬件在环（HIL） | ❌ 未开始 | — |
 
-**一句话**：系统级（SOC/保护/协议）是能演示的；开关级（四路门极、死区、电感电流纹波）只有地基，没有房子。
+**一句话**：系统级（SOC/保护/协议/模式切换）和开关级（四路门极/死区/纹波）都能跑了；开关级里 BMS 还没闭环（占空比由脚本给），固件和 HIL 没做。
 
 ---
 
@@ -26,7 +26,7 @@
 
 | 项 | 值 |
 |---|---|
-| MATLAB | R2022a，装在 `D:/MATLAB`，启动用 `/d/MATLAB/bin/matlab.exe -batch "脚本名"` |
+| MATLAB | R2024b 24.2.0.2712019，装在 `D:/MATLAB`，启动用 `/d/MATLAB/bin/matlab.exe -batch "脚本名"` |
 | 工具箱 | Simulink、Simscape、Simscape Electrical（`powerlib` / `sps_lib` 都可用） |
 | Python | 3.x，用于 `tools/*.py` |
 | C 工具链 | **没有可用的 gcc / make**，所以 `bms-node` 的 `make test` 跑不了 |
@@ -54,7 +54,7 @@
 - `tools/check_protocol.py` —— 跨语言核对：解码再重新编码，逐字节比对
 - `simulink/verify_protocol.m` + `simulink/fcn/BMSCore.m` —— MATLAB 侧实现
 
-**验证结果**：7/7 用例通过，两端字节完全一致。这一步的价值在于——"两块板子怎么对话"是可验证的，不是文档里的一句话。
+**验证结果**：10/10 用例通过，两端字节完全一致（新增 24 V BUCK、12 V BUCK、42 V MIX 三组模式字节）。这一步的价值在于——"两块板子怎么对话"是可验证的，不是文档里的一句话。
 
 ### 2.2 系统级联合仿真（平均化功率级）
 
@@ -62,17 +62,45 @@
 
 - 拓扑：13S LFP（32.5–47.5 V，20 Ah，内阻 20 mΩ）→ 60 V 母线，200 W
 - 功率级是**平均化模型**（`fcn/PowerStage.m`），不是逐开关。原因见 §5.3
-- 控制：PI 调压 → 占空比钳位；BMS 决定 `Vref` / 使能 / 限流
+- 控制：模式判断（BUCK/BOOST/MIX/STOP）→ 前馈 + 增益调度 PI（`fcn/Ctrl.m`）→ 占空比钳位；BMS 决定 `Vref` / 使能 / 限流
+- 模式按 **Vref 与 Vbat 的比值**选，不按充放电方向；判据见 §2.3
 
-三场景实测（`simulink/run_joint_model.m` 一次跑完，出图 + 降采样 CSV）：
+四场景实测（`simulink/run_joint_model.m` 一次跑完，出图 + 降采样 CSV）：
 
 | 场景 | 结果 | 可手算核对 |
 |---|---|---|
 | A 放电 | 母线稳 60.0 V，占空比 0.315；SOC 15% 起降额（母线→54 V、D→0.22）；10%（t≈330 s）停机，母线/电流/占空比同时归零 | `D = 1−41.1/60 = 0.315`，`I = 60×3.33/41.1 = 4.88 A` |
 | B 充电 | SOC 94→95%，电池 −3.6 A；95%（t≈199 s）限流归零停机 | — |
 | C 心跳丢失 | BMS 60 s 卡死，从机 **60.6 s** 判超时（500 ms 门限），自行封锁 PWM | — |
+| D 动态母线 | 60→24→12→42→60 V，每 10 s 一步；四段均方根误差 < 0.2 V；模式依次 BOOST→BUCK→BUCK→MIX→BOOST；Kp 在 0.0050/0.0098/0.0025 之间切换 | 24 V: D=24/41≈0.585；12 V: D=12/41≈0.293；42 V(MIX): D=0.5 |
 
-### 2.3 仓库
+### 2.3 动态母线 / 自动模式切换（本轮新增）
+
+这是项目规划里"第二步"的主体：让上位机在线改 Vref，从机自己选模式并调度 PI。
+
+- `fcn/BMSCore.m`：新增第 6 个输入 `vref_cmd`（来自 CAN b5），输出第 7 路 `mode`。
+  模式判据是 **Vref 对 Vbat**：BUCK 当 `Vref < Vbat−1.5`，BOOST 当 `Vref > Vbat+1.5`，
+  MIX 当 `|Vref−Vbat| ≤ 1.5`；退出 MIX 用 3.0 V 回差，防止在电池电压附近抖动。
+- `fcn/Ctrl.m`：取代固定 P=0.005/I=1.5 的 `PI_Voltage`。前馈 `Dff` 按模式给
+  （BUCK `Vref/Vbat`，BOOST `1−Vbat/Vref`，MIX `Vref/(Vbat+Vref)`），
+  比例增益按被控对象小信号增益归一化 `Kp = 0.42/g`：
+  BUCK `g=Vbat`，BOOST `g=Vref²/Vbat`，MIX `g=(Vbat+Vref)²/Vbat`。
+  这就是规划里"按 Vref 和 Vin 查表"的解析形式，省掉插值表也不会外插跑飞。
+  模式变化时清积分，饱和时回算抗饱和；`Vref≤0.5 V` 直接封锁。
+- `fcn/PowerStage.m`：第 10 个输入 `mode`。平均模型按模式切换方程
+  BUCK `Vbus=Voc·D`、BOOST `Vbus=Voc/(1−D)`、MIX `Vbus=Voc·D/(1−D)`；
+  限流上限 `D_lim` 也从同一个 `Vbus_lim` 按模式反解，停机行为与旧版一致。
+- `build_joint_model.m`：新增 `VrefCmd`（From Workspace，`vref_cmd_ts`，零阶保持）、
+  `Ctrl`、`Delay_Mode`/`Delay_Mode2`。模式走两拍延迟，与 Vref 经
+  `Delay_Frame + Delay_Vref` 的两拍对齐，避免切换瞬间模式先到造成一个采样点凹陷。
+- `run_joint_model.m`：新增场景 D（60→24→12→42→60 V，每 10 s 一步），
+  并记录 `Mode/Kp/Ki`；报告里按段打印 Vref、Vbus 均值与模式。
+
+**注意**：早期协议把"充电=BUCK、放电=BOOST"当模式判据，这是错的。42 V 电池挂
+60 V 母线，充放电都是 BOOST；要 24 V/12 V 母线就必须 BUCK。功率方向和电压比是两件事。
+协议文档 §3.1 已改。
+
+### 2.4 仓库
 
 - `refs/`（30 MB，5 个第三方仓库）和 `bms-node/`（你自己的独立仓库）**都在 `.gitignore` 里**
 - 远端实际 21 个文件、约 800 KB，已核实**不含**任何第三方代码
@@ -156,113 +184,69 @@ ent = re.compile(r'&#(?:x[aA]|10|13);|&#[xX][dD];')
 
 ---
 
-## 5. 没做完的：开关级联合模型
+## 5. 开关级模型（已完成）
 
-### 5.1 卡在哪
+### 5.1 怎么做的
 
-我试过用脚本从零生成一个"四开关 + BMS"的模型（`bms_fsbb_joint.slx`），失败：
+没有去改 `FSBB_fixed.slx`，而是用 `build_fsbb_switching.m` 从零程序化搭了
+`fsbb_switching.slx`。之前"从零搭含 powerlib 的模型会崩"的结论，实际原因是脚本里
+对 `powergui`/端口属性的错误假设（见 §8），不是 Simulink 本身的问题。
 
-- **纯 Simulink 块**的模型（也就是现在的 `bms_dcdc_joint.slx`）脚本生成完全正常
-- **含 `powerlib` 物理块**的模型，用脚本分阶段构建时，会在「加载 → 加块 → 存盘」的某个环节
-  确定性崩溃（`0xC0000374` / 退出码 1），位置随阶段变化
-- 分阶段构建时：stage 1（功率级 16 个块 + 21 段连线）成功；stage 2（PI）、stage 3（PWM）稳定失败
+模型组成：
 
-**但 `FSBB_fixed.slx` 上"加载 → 加块 → 存盘 → 仿真"整条链路是通的**（见 §4 验证表）。
-所以路子是对的，只是别从零搭，**要在 `FSBB_fixed.slx` 上改**。
+| 部分 | 实现 |
+|---|---|
+| 功率级 | 42 V 直流源、4 个 `Mosfet`（Ron=10 mΩ）、L=100 µH、C=100 µF、R=18 Ω |
+| 门极 | `fcn/GateGen.m`（MATLAB Function），100 kHz、200 ns 死区 |
+| 输入 | `duty`/`mode` 两个 From Workspace（`duty_ts`/`mode_ts`） |
+| 记录 | Vout、IL、4 路门极，To Workspace，`SampleTime=1e-7` |
+| 求解 | `FixedStepDiscrete 1e-7`，`powergui` 离散、`SampleTime=1e-7` |
 
-### 5.2 下一步怎么做（照着做就行）
-
-以 `FSBB_fixed.slx` 为底，复制成 `bms_fsbb_joint.slx`，然后：
-
-**第一步：把定压源换成电池**
-
-| 原块 | 换成 | 说明 |
-|---|---|---|
-| `DC Voltage Source`（240 V） | `powerlib/Electrical Sources/Controlled Voltage Source` | 控制端接 OCV |
-| — | 串一个 `Series RLC Branch`（`BranchType=R`, `Resistance=0.02`） | 电池内阻 |
-
-`Controlled Voltage Source` 的端口：`1` 是控制信号（Inport），`LConn1`/`RConn1` 是电气端子。
-`Source_Type` 设为 `DC`。
-
-**第二步：SOC 与 OCV**
-
-- SOC 用库仑计：`Discrete-Time Integrator`，`Gainval=1`（**必须为正**），前面串一个 `Gain = -1/Q_AS`
-  把放电电流取负；`LimitOutput=on`，上下限 `[0, 1]`，`InitialCondition` 设初值
-- OCV 用 `1-D Lookup Table` 或 MATLAB Function：
-
-```matlab
-ax  = [0 .05 .10 .20 .30 .40 .50 .60 .70 .80 .90 .95 1.00];
-cmv = [2500 3000 3150 3220 3260 3280 3295 3310 3325 3340 3360 3400 3650]; % mV/cell
-ocv = 13 * interp1(ax, cmv, min(max(soc,0),1), 'linear') / 1000;
-```
-
-这张表和 `fcn/PowerStage.m` 里的是同一张，别改两处。
-
-**第三步：BMS 接管 Vref**
-
-原模型里 `Constant1 = 300` 接到 `closedloop` 的 `in2`（就是 Vref）。把这个常量换掉，
-接 BMS 输出。BMS 判据**直接抄 `fcn/BMSCore.m`**（过充 95% / 过放 10% / 15% 起降额 /
-0.5 A 方向死区锁存 / 1% 迟滞），只去掉 CAN 打包部分。
-
-**第四步：使能门控**
-
-BMS 判 STOP 时，`vref = 0`。但光这样不够——PI 会积到饱和。要把 4 路门极都和一个使能信号
-做 AND，确保真的封锁。门极信号在 `pwm generator` 子系统的 `S1..S4` 输出口。
-
-**第五步：加记录**
-
-在 `Vout`、电感电流、电池电流、SOC、占空比、4 路门极上挂 `To Workspace`（`SaveFormat=Timeseries`）。
-
-### 5.3 参数怎么选（48 V → 60 V，200 W）
-
-原模型是 240 V/500 W/150 kHz，直接照搬到 48 V 会不匹配。建议值：
-
-| 参数 | 值 | 依据 |
-|---|---|---|
-| 输入 | OCV 39–47.5 V（13S LFP） | 与系统级模型一致 |
-| 输出 | 60 V | 母线目标 |
-| 负载 | 18 Ω | 60²/18 = 200 W |
-| 开关频率 | **100 kHz** | 比 150 kHz 好算（周期 10 µs），仿真也快 |
-| powergui Ts | **1e-7** | 每周期 100 点。**不要用 1e-8**，慢 10 倍没收益 |
-| 电感 | 100 µH | ΔIL ≈ Vin·D/(L·fs) ≈ 2.5 A（约 50% 纹波，CCM 边界） |
-| 输入/输出电容 | 100 µF | ΔVout ≈ Iout·D/(fs·C) ≈ 0.2 V |
-| 死区 | 200 ns | = 2 个 `Unit Delay`（Ts=1e-7） |
-| 占空比 | 0.05 – 0.95 | — |
-| PI | Kp = 0.005，Ki = 1.5 | 与系统级模型一致；被控对象增益 ≈ 247 V/单位占空比，Kp 再大就振 |
-
-**四路门极的相位关系**（这是四开关 Buck-Boost 的核心，别搞反）：
+门极逻辑（关键）：死区是**互补管之间的空隙**，不缩短占空比。
 
 ```
-Vin+ ── S1 ──┬── L ──┬── S3 ── Vout+
-             │       │
-             S2      S4
-             │       │
-GND ─────────┴───────┴──────
+S1: ph < d                      S3: ph < dh
+S2: d+dd < ph < 1-dd            S4: dh+dd < ph < 1-dd
+BUCK:  dh = 0（S3 常通）        BOOST/MIX: dh = 1 - d - 2*dd
 ```
 
-- `S1 = S4 = D`（同时导通，电感储能，vL = +Vin）
-- `S2 = S3 = 1−D`（同时导通，电感放能，vL = −Vout）
-- 转换比：`Vout/Vin = D/(1−D)` → 42.8 V 输入时 D ≈ 0.584
+`dh = 1-d-2*dd` 保证 `S4` 开通时间正好是 `d`。若写成 `dh = 1-d`，`S4` 只开
+`d-2*dd`，升压比会少 4%，60 V 目标只到 56.8 V（实测过）。
 
-**死区实现**（两桥臂都要，双向死区）：
+### 5.2 结果
 
-```
-g_high = raw      AND  NOT( delay(~raw, td) )
-g_low  = NOT(raw) AND  NOT( delay(raw,  td) )
-```
+Vin = 42 V，2026-12-10，R2024b，`run_switching_validation`：
 
-`delay` 用两个 `Unit Delay` 串联（Ts=1e-7 × 2 = 200 ns）。这个写法保证每个管子的**开通**被延迟
-`td`，关断立即执行，所以永远不会直通。
+| 工况 | 模式 | D | Vout | 目标 | 误差 | 纹波 | 直通 |
+|---|---|---|---|---|---|---|---|
+| buck_25V | BUCK | 0.600 | 25.52 V | 25.20 V | +1.3% | 0.20 V | 0 |
+| buck_12V | BUCK | 0.286 | 12.09 V | 12.01 V | +0.6% | 0.12 V | 0 |
+| boost_60V | BOOST | 0.300 | 59.87 V | 60.00 V | −0.2% | 0.40 V | 0 |
+| mix_60V | MIX | 0.588 | 59.81 V | 59.94 V | −0.2% | 0.71 V | 0 |
+| mix_17V | MIX | 0.286 | 17.00 V | 16.82 V | +1.0% | 0.20 V | 0 |
+| 60→12 V 切换 | BOOST→BUCK | — | 12.16 V | 12 V | +1.3% | — | 0 |
 
-**限流**（和系统级模型同样的思路：钳占空比，不要削 Vref）：
+数据在 `simulink/out/switching_validation.csv`，波形在
+`switching_validation.png` / `switching_transition.png`。
 
-```matlab
-% Iin = Vin*D^2/(R*(1-D)^2)，解 Iin = ilim 得 D = k/(1+k)，k = sqrt(ilim*R/Vin)
-k = sqrt(max(ilim,0) * Rload / max(ocv,1));
-d_lim = min(max(k/(1+k), 0), 0.95);
-```
+### 5.3 踩过的坑（这一段最值钱）
 
-自检：`ilim=4.67 A, R=18 Ω, Vin=42.8 V` → `k=1.401` → `D=0.5836`，与标称 D 一致 ✓
+1. **`powergui` 的离散步长参数叫 `SampleTime`，不是 `Ts`**。`DialogParameters` 里两个都有，
+   但 `Ts` 是 FFT 页签的"采样时间"，改了不影响求解器。写错了的现象是：模型设 1e-7，
+   实际按默认 5e-5 跑，100 kHz 开关波形全被混叠，所有模式 Vout 都约等于 42 V。
+   判断方法：看 To Workspace 的点数，`dt` 应为 1e-7。
+2. **`PortConnectivity` 的结构体没有 `Name` 字段**（只有 `Type/SrcBlock/DstBlock/Position`），
+   读 `.Name` 直接报"无法识别的字段名称"。
+3. **`Voltage Measurement` 是两个 `LConn`（1、2），不是 LConn+RConn**；接错端口模型能建但量不到电压。
+4. **直流源 `LConn1` 是负端、`RConn1` 是正端**（探针实测 −10 V 得出）。MOSFET 的
+   `LConn1` 是漏极、`RConn1` 是源极，体二极管 S→D。
+5. **电感初始电流不能设**：`SetiL0='on', InitialCurrent=1.4` 会让 t=0 时 `i0=32810 A`、
+   Vout=8089 V。只预充电容（`Setx0='on', InitialVoltage=...`）即可；`Setx0='1'` 无效。
+6. **To Workspace 的 `SampleTime` 默认是 -1**，会按 SPS 的基本步长抽样，看起来像"电路不开关"。
+   显式写 1e-7。
+7. `add_line` 同一个电气端口可以连多根线（多分支没问题），每个接地元件可以各用一个
+   `Ground`，它们都接到节点 0。
+8. `Series RLC Branch` 的 `Setx0` 对 L 和 C 是同一个参数，预充电容时不要连带把电感也设初值。
 
 ### 5.4 一个必须接受的现实
 
@@ -275,7 +259,7 @@ d_lim = min(max(k/(1+k), 0), 0.95);
 | 模型 | 时间尺度 | 回答什么问题 |
 |---|---|---|
 | `bms_dcdc_joint.slx`（平均化） | 几百秒 | SOC 怎么走、保护什么时候动作、降额曲线对不对 |
-| `bms_fsbb_joint.slx`（开关级） | 几十毫秒 | 四路门极时序对不对、死区够不够、纹波多大、启动有没有过冲 |
+| `fsbb_switching.slx`（开关级） | 10~20 ms | 四路门极时序对不对、死区够不够、纹波多大、模式切换有没有冲击 |
 
 **不要试图用一个模型回答所有问题**，这是我一开始就该说清楚的。
 
@@ -295,14 +279,19 @@ bms-dcdc/
 ├── simulink/
 │   ├── bms_dcdc_joint.slx        系统级联合仿真模型（脚本生成）
 │   ├── build_joint_model.m       程序化建模脚本
-│   ├── run_joint_model.m         三场景：跑仿真、出图、导 CSV、打印事件
+│   ├── run_joint_model.m         四场景：跑仿真、出图、导 CSV、打印事件
 │   ├── verify_protocol.m         产出命令帧供 Python 核对
-│   ├── fcn/                      模型里的 4 个 MATLAB Function 源码
-│   │   ├── BMSCore.m             BMS 保护/降额/CAN 打包
+│   ├── fsbb_switching.slx        开关级四开关模型（脚本生成）
+│   ├── build_fsbb_switching.m    开关级建模脚本
+│   ├── run_switching_validation.m 开关级 5 工况 + 模式切换验证
+│   ├── fcn/                      模型里的 MATLAB Function 源码
+│   │   ├── BMSCore.m             BMS 保护/降额/CAN 打包 + 模式判定
 │   │   ├── PowerStage.m          平均化功率级 + 电池
+│   │   ├── Ctrl.m                前馈 + 模式相关 PI
 │   │   ├── CanRx.m               命令帧解析
+│   │   ├── GateGen.m             四路门极 + 死区（开关级）
 │   │   └── PICtrl.m              PI（备用纯函数路径）
-│   └── out/                      三场景波形 PNG + 10 Hz 降采样 CSV
+│   └── out/                      波形 PNG + 10 Hz 降采样 CSV + 开关级 CSV
 ├── FSBB.slx                      你给的参考模型（**有 bug，别直接开**）
 ├── FSBB_fixed.slx                修好块名的版本（**用这个**）
 ├── refs/                         5 个第三方仓库（.gitignore，需自己 clone）
@@ -323,10 +312,14 @@ cd .. && python tools/check_protocol.py simulink/out/frames.txt
 # 2. 重建系统级模型（改了参数才需要跑）
 cd simulink && /d/MATLAB/bin/matlab.exe -batch "build_joint_model"
 
-# 3. 三场景仿真 + 出图 + 导 CSV
+# 3. 四场景仿真 + 出图 + 导 CSV
 cd simulink && /d/MATLAB/bin/matlab.exe -batch "run_joint_model"
 
-# 4. Python 侧协议自检
+# 4. 开关级：重建 + 5 工况验证
+cd simulink && /d/MATLAB/bin/matlab.exe -batch "build_fsbb_switching"
+cd simulink && /d/MATLAB/bin/matlab.exe -batch "run_switching_validation"
+
+# 5. Python 侧协议自检
 python tools/can_codec.py
 ```
 
@@ -353,10 +346,14 @@ python tools/can_codec.py
 10. **`Ground` 块只有一个端子**，是 `LConn1`，不是 `RConn1`。
 11. **`Discrete-Time Integrator` 的 `Gainval` 必须为正** —— 负增益要用前置 `Gain` 块实现。
 12. **`Mosfet` 块的 `Measurements` 参数**没有 `'None'` 这个值，别乱设。
-13. **`powerlib` 路径是 `powerlib/...`**，不是 `sps_lib/...`（虽然 `sps_lib` 也存在）。
+13. **`sps_lib/...` 和 `powerlib/...` 都能加载**；本项目统一用 `sps_lib`（块路径更直观）。
 14. **`Transport Delay` 在离散求解器下不可靠** —— 死区用 `Unit Delay` 串联实现。
 15. **代理端口每次会话都变**，别硬编码。
-16. **崩溃后会有 0 内存的僵尸 MATLAB 进程**残留，杀不掉，但也不影响后续（内存充足）。
+16. **`powergui` 离散步长是 `SampleTime` 不是 `Ts`**（见 §5.3），写错静默按 5e-5 跑。
+17. **`PortConnectivity` 没有 `Name` 字段**，块名要 `get_param(handle,'Name')`。
+18. **`Voltage Measurement` 两个端口都是 `LConn`**；直流源 `LConn` 是负端。
+19. **电感不能设初始电流**，只预充电容。
+20. **崩溃后会有 0 内存的僵尸 MATLAB 进程**残留，杀不掉，但也不影响后续（内存充足）。
 
 ---
 
@@ -374,12 +371,12 @@ python tools/can_codec.py
 
 ---
 
-## 10. 如果你只想做一件事
+## 10. 下一步
 
-**把 `FSBB_fixed.slx` 跑出四路门极波形。**
+开关级已经能跑，剩下最值钱的一步是**把 BMS 接进开关级**：
 
-具体：加载 `FSBB_fixed.slx`，把 `pwm generator` 的 4 个输出口（`S1`–`S4`）接到 `To Workspace`，
-`StopTime` 设 `2e-4`（200 µs，约 30 个开关周期），跑一次，画出 4 路门极 + 电感电流。
+1. 复制 `build_fsbb_switching.m` 的功率级，把 `duty/mode` 换成 `Ctrl` + `BMSCore` 的输出；
+2. 电流环/电压环用 `Ctrl.m`，增益调度按 `Vref` 查表；
+3. 跑 20~50 ms，看模式切换（60→24→12 V）时的电感电流冲击和母线过冲。
 
-这一步能验证：载波频率对不对（150 kHz）、死区是不是 200 ns、互补关系有没有直通。
-**跑通这个，再谈加 BMS。** 顺序反了会一直在两种问题之间打转。
+再往后是 `bms-node` 固件侧 CAN 与 HIL；那需要 gcc / 硬件，本机做不了。

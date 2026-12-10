@@ -1,7 +1,10 @@
-charge_ok  11 00 64 00 C8 78 00 D8  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 60.00 alive= 1 prot=0x00
+charge_ok  21 00 64 00 C8 78 00 0E  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 60.00 alive= 1 prot=0x00
 dischg_ok  21 00 64 00 C8 78 00 0E  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 60.00 alive= 1 prot=0x00
 derate     21 00 64 00 64 78 02 CE  | ilim_chg= 10.00 ilim_dsg= 10.00 vref= 60.00 alive= 1 prot=0x02
 under_v    01 00 64 00 00 00 02 86  | ilim_chg= 10.00 ilim_dsg=  0.00 vref=  0.00 alive= 1 prot=0x02
 over_soc   01 00 00 00 C8 00 01 E6  | ilim_chg=  0.00 ilim_dsg= 20.00 vref=  0.00 alive= 1 prot=0x01
 cell_ov    01 00 00 00 C8 00 01 E6  | ilim_chg=  0.00 ilim_dsg= 20.00 vref=  0.00 alive= 1 prot=0x01
+buck_24v   11 00 64 00 C8 30 00 68  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 24.00 alive= 1 prot=0x00
+buck_12v   11 00 64 00 C8 18 00 47  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 12.00 alive= 1 prot=0x00
+mix_42v    31 00 64 00 C8 54 00 B5  | ilim_chg= 10.00 ilim_dsg= 20.00 vref= 42.00 alive= 1 prot=0x00
 crc_check  4B 

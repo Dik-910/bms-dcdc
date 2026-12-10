@@ -26,3 +26,17 @@ desktop.ini
 .DS_Store
 
 # ---- 说明：out/ 里的波形与 CSV 是交付物，保留 ----
+
+# ---- 本地大体积学习资料（不随仓库分发）----
+/硬件完全零基础课程资料/
+/DCDC_buck_boost_4/
+/_remote.zip
+/_clone_tmp/
+/.matprefs/
+/.mattmp/
+/给的规划.txt
+/simulink/out/legacy/
+
+# ---- Python 缓存 ----
+__pycache__/
+*.pyc

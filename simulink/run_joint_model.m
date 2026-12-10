@@ -1,9 +1,12 @@
 function results = run_joint_model()
-%RUN_JOINT_MODEL 跑三个场景，出图、导 CSV、打印关键事件。
+%RUN_JOINT_MODEL 跑四个场景，出图、导 CSV、打印关键事件。
 %
 % 场景 A 放电到欠压：SOC 从 12% 掉到 10%，降额 → 限流 → 停机，占空比归零
 % 场景 B 充电到过充：SOC 从 94% 升到 95%，充电限流归零 → 停机
 % 场景 C 心跳丢失  ：BMS 在 60s 卡死，从机 500ms 后自行封锁 PWM（失效安全）
+% 场景 D 动态母线  ：60 → 24 → 12 → 42 → 60 V，每 10s 一步。
+%                    D 同时走 BUCK / BOOST / MIX 三种模式，是验证自动模式
+%                    切换和 Kp/Ki 调度的主场景（项目规划第二步）。
 
 here = fileparts(mfilename('fullpath'));
 fcnDir = fullfile(here, 'fcn');
@@ -20,24 +23,34 @@ end
 load_system(mdl);
 
 scenarios = struct( ...
-    'name',   {'A_discharge', 'B_charge', 'C_hb_loss'}, ...
-    'title',  {'放电到欠压：SOC 12% -> 10%', '充电到过充：SOC 94% -> 95%', '心跳丢失：BMS 卡死 500ms 后停机'}, ...
-    'soc0',   {0.120, 0.940, 0.600}, ...
-    'trip',   {10, 95, 10}, ...
-    'isrc',   {0, 6, 0}, ...
-    'tstop',  {450, 320, 100}, ...
-    'step_t', {1e9, 1e9, 60});
+    'name',   {'A_discharge', 'B_charge', 'C_hb_loss', 'D_vref_step'}, ...
+    'title',  {'放电到欠压：SOC 12% -> 10%', '充电到过充：SOC 94% -> 95%', ...
+               '心跳丢失：BMS 卡死 500ms 后停机', '动态母线：60->24->12->42->60V'}, ...
+    'soc0',   {0.120, 0.940, 0.600, 0.600}, ...
+    'trip',   {10, 95, 10, 0}, ...
+    'isrc',   {0, 6, 0, 0}, ...
+    'tstop',  {450, 320, 100, 55}, ...
+    'step_t', {1e9, 1e9, 60, 1e9});
+
+% 每个场景的上位机 Vref 指令（CAN b5）。From Workspace 关闭插值 = 阶跃。
+vrefs = { ...
+    timeseries(60, [0 1e9]), ...
+    timeseries(60, [0 1e9]), ...
+    timeseries(60, [0 1e9]), ...
+    timeseries([60 24 12 42 60], [0 10 20 30 40])};
 
 results = struct('name', {}, 't', {}, 'soc', {}, 'vbus', {}, 'vref', {}, ...
-    'ibat', {}, 'duty', {}, 'prot', {}, 'timeout', {});
+    'ibat', {}, 'duty', {}, 'prot', {}, 'timeout', {}, 'mode', {}, 'kp', {}, 'ki', {});
 
 for i = 1:numel(scenarios)
     s = scenarios(i);
+    assignin('base', 'vref_cmd_ts', vrefs{i});
     set_param(mdl, 'StopTime', num2str(s.tstop));
     set_param([mdl '/Delay_SOC'], 'InitialCondition', num2str(s.soc0));
     set_param([mdl '/Delay_Vbat'], 'InitialCondition', num2str(pack_ocv(s.soc0)));
     set_param([mdl '/Icharger'], 'Value', num2str(s.isrc));
     set_param([mdl '/BMS_alive'], 'Time', num2str(s.step_t));
+    set_param([mdl '/Delay_Vref'], 'InitialCondition', num2str(vrefs{i}.Data(1)));
 
     out = sim(mdl);
     r = struct();
@@ -50,6 +63,9 @@ for i = 1:numel(scenarios)
     r.duty    = out.Duty.Data;
     r.prot    = out.Prot.Data;
     r.timeout = out.Timeout.Data;
+    r.mode    = out.Mode.Data;
+    r.kp      = out.Kp.Data;
+    r.ki      = out.Ki.Data;
     results(end + 1) = r; %#ok<AGROW>
 
     plot_scenario(r, s, outDir);
@@ -57,7 +73,9 @@ for i = 1:numel(scenarios)
     idx = 1:100:numel(r.t);
     writetable(table(r.t(idx), r.soc(idx) * 100, r.vbus(idx), r.vref(idx), ...
         r.ibat(idx), r.duty(idx) * 100, r.prot(idx), r.timeout(idx), ...
-        'VariableNames', {'t_s', 'soc_pct', 'vbus_V', 'vref_V', 'ibat_A', 'duty_pct', 'prot', 'timeout'}), ...
+        r.mode(idx), r.kp(idx), r.ki(idx), ...
+        'VariableNames', {'t_s', 'soc_pct', 'vbus_V', 'vref_V', 'ibat_A', ...
+        'duty_pct', 'prot', 'timeout', 'mode', 'kp', 'ki'}), ...
         fullfile(outDir, [s.name '.csv']));
 
     report(s, r);
@@ -73,10 +91,45 @@ end
 
 function report(s, r)
 fprintf('\n===== %s =====\n', s.title);
+
+% 首拍 enable=0、末拍可能已停机；取"起动后"和"停机前"两个有效点
+i0 = find(r.t >= 1, 1);
+if isempty(i0)
+    i0 = 1;
+end
+% 只有持续 200ms 以上的占空比归零才算停机，避免模式切换单点凹陷误判
+zero = r.duty < 0.005 & r.t > 1;
+w = movsum(double(zero), 201, 'Endpoints', 'shrink');
+k0 = find(w == 201, 1);
+if isempty(k0)
+    kz = [];
+else
+    kz = max(k0 - 200, 1);
+end
+if isempty(kz)
+    i1 = numel(r.t);
+else
+    i1 = max(kz - 1, i0);
+end
+
 fprintf('  SOC   %5.2f%% -> %5.2f%%\n', r.soc(1) * 100, r.soc(end) * 100);
-fprintf('  Vbus  %5.1fV -> %5.1fV (目标 %.0fV)\n', r.vbus(1), r.vbus(end), 60);
-fprintf('  Ibat  %5.2fA -> %5.2fA\n', r.ibat(1), r.ibat(end));
-fprintf('  占空比 %5.1f%% -> %5.1f%%\n', r.duty(1) * 100, r.duty(end) * 100);
+fprintf('  Vbus  %5.1fV -> %5.1fV (末段目标 %.1fV)\n', r.vbus(i0), r.vbus(i1), r.vref(i1));
+fprintf('  Ibat  %5.2fA -> %5.2fA\n', r.ibat(i0), r.ibat(i1));
+fprintf('  占空比 %5.1f%% -> %5.1f%%\n', r.duty(i0) * 100, r.duty(i1) * 100);
+fprintf('  Kp    %.4f -> %.4f   Ki %.2f -> %.2f\n', r.kp(i0), r.kp(i1), r.ki(i0), r.ki(i1));
+fprintf('  模式  %s\n', mode_name(r.mode));
+
+if strcmp(s.name, 'D_vref_step')
+    edges = [0 10 20 30 40 55];
+    for k = 1:5
+        idx = r.t >= edges(k) & r.t < edges(k + 1);
+        if any(idx)
+            fprintf('  %2.0f-%2.0f s: Vref %4.1fV  Vbus 平均 %5.2fV  mode=%d\n', ...
+                edges(k), edges(k + 1), mean(r.vref(idx)), mean(r.vbus(idx)), ...
+                round(median(r.mode(idx))));
+        end
+    end
+end
 
 % 占空比首次掉到 0 的时刻
 k = find(r.duty < 0.005 & r.t > 1, 1);
@@ -89,14 +142,32 @@ if ~isempty(k)
 end
 end
 
+function s = mode_name(mode)
+% 把模式序列压缩成 "2(BOOST) -> 1(BUCK)" 这样的事件串
+names = {'STOP', 'BUCK', 'BOOST', 'MIX'};
+mode = round(mode(:)');
+d = [1, find(diff(mode) ~= 0) + 1];
+parts = cell(1, numel(d));
+for i = 1:numel(d)
+    m = mode(d(i)) + 1;
+    if m < 1 || m > 4
+        m = 1;
+    end
+    parts{i} = sprintf('%d(%s)', mode(d(i)), names{m});
+end
+s = strjoin(parts, ' -> ');
+end
+
 function plot_scenario(r, s, outDir)
-f = figure('Visible', 'off', 'Position', [100 100 900 620], 'Color', 'w');
-tl = tiledlayout(f, 3, 1, 'TileSpacing', 'compact', 'Padding', 'compact');
+f = figure('Visible', 'off', 'Position', [100 100 900 760], 'Color', 'w');
+tl = tiledlayout(f, 4, 1, 'TileSpacing', 'compact', 'Padding', 'compact');
 title(tl, s.title, 'FontName', 'Microsoft YaHei', 'FontSize', 13);
 
 nexttile;
 plot(r.t, r.soc * 100, 'LineWidth', 1.6, 'Color', [0.00 0.45 0.74]); hold on;
-yline(s.trip, 'r--', sprintf('限值 %d%%', s.trip), 'FontName', 'Microsoft YaHei');
+if s.trip > 0
+    yline(s.trip, 'r--', sprintf('限值 %d%%', s.trip), 'FontName', 'Microsoft YaHei');
+end
 ylabel('SOC (%)', 'FontName', 'Microsoft YaHei'); grid on;
 
 nexttile;
@@ -113,6 +184,15 @@ ylabel('电池电流 (A)', 'FontName', 'Microsoft YaHei');
 yyaxis right;
 plot(r.t, r.duty * 100, 'LineWidth', 1.6, 'Color', [0.49 0.18 0.56]);
 ylabel('占空比 (%)', 'FontName', 'Microsoft YaHei');
+grid on;
+
+nexttile;
+yyaxis left;
+plot(r.t, r.kp, 'LineWidth', 1.6, 'Color', [0.00 0.45 0.74]);
+ylabel('Kp', 'FontName', 'Microsoft YaHei');
+yyaxis right;
+plot(r.t, r.ki, 'LineWidth', 1.6, 'Color', [0.64 0.08 0.18]);
+ylabel('Ki', 'FontName', 'Microsoft YaHei');
 xlabel('时间 (s)', 'FontName', 'Microsoft YaHei');
 grid on;
 
