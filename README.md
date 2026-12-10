@@ -22,7 +22,7 @@ bms-dcdc/
 │   ├── verify_protocol.m      用固定工况产出命令帧，供 Python 核对
 │   ├── fcn/                   模型里的四个 MATLAB Function 模块源码
 │   └── out/                   仿真结果（波形 PNG + 10Hz 降采样 CSV）
-└── refs/                      参考仓库（未改动，见下表）
+└── refs/                      参考仓库（未纳入版本库，获取方式见下）
 ```
 
 | 参考仓库                                            | 位置                                         | 用来做什么                                                                      |
@@ -34,6 +34,33 @@ bms-dcdc/
 
 > STM32CubeF3 整仓克隆在本机会因网络中断失败，`refs/` 里是用 GitHub trees API  
 > 按目录精确抽取的两个示例，路径结构与官方一致。
+
+### 参考仓库不随本仓库分发
+
+`refs/` 和 `bms-node/` 都在 `.gitignore` 里——它们是第三方代码和你自己的另一个仓库，
+不重复搬运。克隆本仓库后按下面取回：
+
+```bash
+mkdir -p refs/simulink refs/firmware
+
+git clone --depth 1 https://github.com/Anmol-G-K/bidirectional-dcdc-solar.git \
+    refs/simulink/bidirectional-dcdc-solar
+git clone --depth 1 https://github.com/mohammadrezwankhan/matlab-simulink-energy-lab.git \
+    refs/simulink/matlab-simulink-energy-lab
+git clone --depth 1 https://github.com/gemesa/stm32-dc-dc.git \
+    refs/firmware/stm32-dc-dc
+
+# STM32CubeF3 整包约 44MB 且容易断流，只取两个 HRTIM 示例即可：
+#   Projects/STM32F3348-Discovery/Examples/HRTIM/HRTIM_BuckBoost
+#   Projects/STM32F3348-Discovery/Examples/HRTIM/HRTIM_BuckBoost_AN4449
+# 可用 GitHub trees API 按目录抽取到 refs/firmware/STM32CubeF3
+
+# 你自己的 BMS 固件（独立仓库）
+git clone --depth 1 https://github.com/Dik-910/bms-node.git bms-node
+```
+
+`refs/` 里的内容只做阅读对照，本项目没有任何代码从这些仓库复制过来——
+建模写法是参考 energy-lab 的**思路**（`new_system` + `add_block` 程序化建模型），代码是重写的。
 
 ---
 
