@@ -14,11 +14,11 @@
 | 系统级联合仿真（平均化功率级） | ✅ 完成并验证 | 放电 / 充电 / 心跳丢失 / 动态母线四场景，波形和数据都在 `simulink/out/` |
 | 参考仓库下载 | ✅ 完成 | 5 个仓库在 `refs/`，**未纳入版本库**（第三方代码） |
 | GitHub 仓库 | ✅ 已建并推送 | 历史已清洗，`bms-dcdc.txt` 已从所有提交中移除 |
-| **开关级四开关模型（真实 MOSFET）** | ✅ 完成并验证 | `fsbb_switching.slx`，5 个稳态工况 + 60→12 V 切换，误差 ≤1.3%，无直通 |
-| bms-node 固件侧 CAN 代码 | ❌ 未开始 | 协议只在仿真侧实现 |
+| **开关级模型（FSBB.slx 底座）** | ✅ 完成并验证 | `fsbb_vref_auto.slx`：代码化 PI/PWM，Vref 60→24→12→42→60 V 自动切模式，误差 ≤1.4%，Buck 12 V 误差 −0.09% |
+| bms-node 固件侧 CAN 代码 | ❌ 未开始 | 协议只在仿真侧实现；C 控制律已用 MinGW gcc 做主机验证 |
 | 硬件在环（HIL） | ❌ 未开始 | — |
 
-**一句话**：系统级（SOC/保护/协议/模式切换）和开关级（四路门极/死区/纹波）都能跑了；开关级里 BMS 还没闭环（占空比由脚本给），固件和 HIL 没做。
+**一句话**：系统级（SOC/保护/协议/模式切换）和开关级（FSBB 底座 + 代码 PI/PWM、Vref 自动切换）都能跑了；开关级里 BMS 还没闭环（Vref 由脚本给），固件和 HIL 没做。
 
 ---
 
@@ -29,7 +29,7 @@
 | MATLAB | R2024b 24.2.0.2712019，装在 `D:/MATLAB`，启动用 `/d/MATLAB/bin/matlab.exe -batch "脚本名"` |
 | 工具箱 | Simulink、Simscape、Simscape Electrical（`powerlib` / `sps_lib` 都可用） |
 | Python | 3.x，用于 `tools/*.py` |
-| C 工具链 | **没有可用的 gcc / make**，所以 `bms-node` 的 `make test` 跑不了 |
+| C 工具链 | MinGW gcc 13.1（`D:/dsy/Clion/CLion 2025.1/bin/mingw/bin`）可用于 `simulink/csrc` 主机测试；本机无 `make` |
 | 机器 | 16 GB 内存（排查过，不是内存问题） |
 
 ### 网络（很重要，否则什么都推不上去）
@@ -61,7 +61,7 @@
 模型：`simulink/bms_dcdc_joint.slx`（**脚本生成，不要手改**，改参数跑 `build_joint_model` 重建）
 
 - 拓扑：13S LFP（32.5–47.5 V，20 Ah，内阻 20 mΩ）→ 60 V 母线，200 W
-- 功率级是**平均化模型**（`fcn/PowerStage.m`），不是逐开关。原因见 §5.3
+- 功率级是**平均化模型**（`fcn/PowerStage.m`），不是逐开关。原因见 §5.5
 - 控制：模式判断（BUCK/BOOST/MIX/STOP）→ 前馈 + 增益调度 PI（`fcn/Ctrl.m`）→ 占空比钳位；BMS 决定 `Vref` / 使能 / 限流
 - 模式按 **Vref 与 Vbat 的比值**选，不按充放电方向；判据见 §2.3
 
@@ -184,86 +184,82 @@ ent = re.compile(r'&#(?:x[aA]|10|13);|&#[xX][dD];')
 
 ---
 
-## 5. 开关级模型（已完成）
+## 5. 开关级模型（已完成，基于 FSBB.slx）
 
 ### 5.1 怎么做的
 
-没有去改 `FSBB_fixed.slx`，而是用 `build_fsbb_switching.m` 从零程序化搭了
-`fsbb_switching.slx`。之前"从零搭含 powerlib 的模型会崩"的结论，实际原因是脚本里
-对 `powergui`/端口属性的错误假设（见 §8），不是 Simulink 本身的问题。
+**底座用的是你提供的 `FSBB.slx`**，不是另搭一个。`simulink/build_fsbb_auto.m` 做的事：
 
-模型组成：
+1. `copyfile('FSBB.slx','fsbb_vref_auto.slx')`，只改副本；
+2. 删掉原来的 `closedloop`（PI）、`pwm generator`（固定占空比）、`Constant1`；
+3. 加 `Supervisor`（MATLAB Function：自动判模式 + PI + 前馈）和 `GateGenFSBB`
+   （MATLAB Function：150 kHz、200 ns 死区，拆 4 路门极）；
+4. 加 `Clock`、`vref`（From Workspace，变量 `vref_ts`）和 6 路 `To Workspace` 记录
+   （`log_Vout/log_IL/log_Vref/log_d/log_mode/log_S`）；
+5. 门极经原来的 `Goto1..Goto4` 标签接到 4 个 `Mosfet`，**接线沿用原模型**。
 
-| 部分 | 实现 |
-|---|---|
-| 功率级 | 42 V 直流源、4 个 `Mosfet`（Ron=10 mΩ）、L=100 µH、C=100 µF、R=18 Ω |
-| 门极 | `fcn/GateGen.m`（MATLAB Function），100 kHz、200 ns 死区 |
-| 输入 | `duty`/`mode` 两个 From Workspace（`duty_ts`/`mode_ts`） |
-| 记录 | Vout、IL、4 路门极，To Workspace，`SampleTime=1e-7` |
-| 求解 | `FixedStepDiscrete 1e-7`，`powergui` 离散、`SampleTime=1e-7` |
+原模型保留的东西：48 V 直流源、L=220 µH、RC 负载（100 µF + 0.01 Ω、R=60 Ω）、
+4 个 `Mosfet`（Ron=0.1）、`powergui` 离散 1e-7、`TransportDelay` 200 ns×2。
 
-门极逻辑（关键）：死区是**互补管之间的空隙**，不缩短占空比。
-
-```
-S1: ph < d                      S3: ph < dh
-S2: d+dd < ph < 1-dd            S4: dh+dd < ph < 1-dd
-BUCK:  dh = 0（S3 常通）        BOOST/MIX: dh = 1 - d - 2*dd
-```
-
-`dh = 1-d-2*dd` 保证 `S4` 开通时间正好是 `d`。若写成 `dh = 1-d`，`S4` 只开
-`d-2*dd`，升压比会少 4%，60 V 目标只到 56.8 V（实测过）。
+模式判定（`Supervisor.m`）：`Vref > Vin + 3` → BOOST；`Vref < Vin - 3` → BUCK；
+中间 → MIX。回差 3 V，防抖。
 
 ### 5.2 结果
 
-Vin = 42 V，2026-12-10，R2024b，`run_switching_validation`：
+**Vref 阶梯 60→24→12→42→60 V**（每段 20 ms，共 100 ms，`probe_steps.m`）：
 
-| 工况 | 模式 | D | Vout | 目标 | 误差 | 纹波 | 直通 |
-|---|---|---|---|---|---|---|---|
-| buck_25V | BUCK | 0.600 | 25.52 V | 25.20 V | +1.3% | 0.20 V | 0 |
-| buck_12V | BUCK | 0.286 | 12.09 V | 12.01 V | +0.6% | 0.12 V | 0 |
-| boost_60V | BOOST | 0.300 | 59.87 V | 60.00 V | −0.2% | 0.40 V | 0 |
-| mix_60V | MIX | 0.588 | 59.81 V | 59.94 V | −0.2% | 0.71 V | 0 |
-| mix_17V | MIX | 0.286 | 17.00 V | 16.82 V | +1.0% | 0.20 V | 0 |
-| 60→12 V 切换 | BOOST→BUCK | — | 12.16 V | 12 V | +1.3% | — | 0 |
+| 段 | Vref | 稳态 Vout | 误差 | 纹波 | d | 模式 |
+|---|---|---|---|---|---|---|
+| 1 | 60 V | 59.18 V | −1.37% | 0.70 V | 0.148 | BOOST |
+| 2 | 24 V | 24.07 V | +0.31% | 0.38 V | 0.500 | BUCK |
+| 3 | 12 V | 12.00 V | +0.01% | 0.04 V | 0.242 | BUCK |
+| 4 | 42 V | 41.94 V | −0.13% | 0.06 V | 0.889 | BUCK |
+| 5 | 60 V | 59.43 V | −0.95% | 0.90 V | 0.191 | BOOST |
 
-数据在 `simulink/out/switching_validation.csv`，波形在
-`switching_validation.png` / `switching_transition.png`。
+**两点稳态指标**（`validate_fsbb_auto.m`，写 `out/fsbb_auto_validation.csv`）：
 
-### 5.3 踩过的坑（这一段最值钱）
+| 工况 | d | Vout | 误差 | 纹波 | iL 峰值 |
+|---|---|---|---|---|---|
+| Buck 12 V | 0.245 | 11.989 V | −0.09% | 0.085 V | 8.3 A |
+| Boost 60 V | 0.192 | 59.339 V | −1.10% | 0.703 V | 20.7 A |
 
-1. **`powergui` 的离散步长参数叫 `SampleTime`，不是 `Ts`**。`DialogParameters` 里两个都有，
-   但 `Ts` 是 FFT 页签的"采样时间"，改了不影响求解器。写错了的现象是：模型设 1e-7，
-   实际按默认 5e-5 跑，100 kHz 开关波形全被混叠，所有模式 Vout 都约等于 42 V。
-   判断方法：看 To Workspace 的点数，`dt` 应为 1e-7。
-2. **`PortConnectivity` 的结构体没有 `Name` 字段**（只有 `Type/SrcBlock/DstBlock/Position`），
-   读 `.Name` 直接报"无法识别的字段名称"。
-3. **`Voltage Measurement` 是两个 `LConn`（1、2），不是 LConn+RConn**；接错端口模型能建但量不到电压。
-4. **直流源 `LConn1` 是负端、`RConn1` 是正端**（探针实测 −10 V 得出）。MOSFET 的
-   `LConn1` 是漏极、`RConn1` 是源极，体二极管 S→D。
-5. **电感初始电流不能设**：`SetiL0='on', InitialCurrent=1.4` 会让 t=0 时 `i0=32810 A`、
-   Vout=8089 V。只预充电容（`Setx0='on', InitialVoltage=...`）即可；`Setx0='1'` 无效。
-6. **To Workspace 的 `SampleTime` 默认是 -1**，会按 SPS 的基本步长抽样，看起来像"电路不开关"。
-   显式写 1e-7。
-7. `add_line` 同一个电气端口可以连多根线（多分支没问题），每个接地元件可以各用一个
-   `Ground`，它们都接到节点 0。
-8. `Series RLC Branch` 的 `Setx0` 对 L 和 C 是同一个参数，预充电容时不要连带把电感也设初值。
+Buck 点由门极日志反推 fsw=150.0 kHz、死区 400 ns（日志采样 0.1 µs 的量化值，
+设定是 200 ns）。Boost 点门极日志有抽取混叠，fsw 不报。
 
-### 5.4 一个必须接受的现实
+数据：`out/fsbb_vref_steps.csv/.png/.mat`、`out/fsbb_auto_validation.csv/.png`。
 
-开关级模型**跑不了长时场景**。
+### 5.3 必须说清的边界
 
-100 kHz、Ts=1e-7 时，跑 20 ms = 2×10⁵ 步；跑系统级的 330 s 需要 **10⁹ 步量级**，不现实。
+- **上电冲击没有消除**：电容初值 0、模型里没有预充支路，0→60 V 时 Vout 到 **71.5 V**
+  （0.56 ms）才被拉回。控制器里有"vout < Vin-4 先走 BUCK"的软启动，但没有假装
+  硬件预充已经做了。
+- 电流限幅是**慢环回调**（iL>8 A 减占空比），不是逐周期峰值电流模式。
+- 电池不在这个模型里：`FSBB.slx` 的源是理想 48 V。电池/Rint/SOC 仍由平均化模型负责。
 
-所以正确做法是**两个模型各司其职**：
+### 5.4 踩过的坑（这一段最值钱）
+
+1. **`powergui` 的离散步长参数叫 `SampleTime`，不是 `Ts`**。`DialogParameters` 里两个
+   都有，`Ts` 是 FFT 页签的采样时间。写错的现象：模型设 1e-7 实际按 5e-5 跑。
+2. **To Workspace 的 `SampleTime` 默认 -1** 会按基本步长抽样，看起来像"电路不开关"。
+3. 函数里调用 `sim` 时，`To Workspace` 的变量不进 base workspace，脚本里跑才拿得到
+   （或者用 `out=sim(mdl)`）。这是 `validate_fsbb_auto.m` 从函数改成脚本的原因。
+4. **不要按端口连接关系反推网表**：`PortConnectivity` 结构体没有 `Name` 字段，端口
+   `SrcBlock` 只给模块不给端口号。判断哪个 Mosfet 是高/低边，用"静态门极 + 看 Vds
+   极性"的探针法（见 `probe_gates.m` 的结论：S1/S2 = A 桥臂高/低边，S3/S4 = B 桥臂高/低边）。
+5. 电感初始电流不能设（会爆炸）；只预充电容。
+6. `add_line` 到已被 `Goto` 占用的输入口会报"目标端口已连接信号"，先 `delete_line`
+   再连。
+7. 死区逻辑：互补管之间插空隙，BUCK 腿高边开 `d`、低边在 `d+dd` 后开；BOOST/MIX
+   腿用 `dh=1-d-2*dd`，否则升压比少 `2*dd`。
+
+### 5.5 两个模型各司其职
 
 | 模型 | 时间尺度 | 回答什么问题 |
 |---|---|---|
-| `bms_dcdc_joint.slx`（平均化） | 几百秒 | SOC 怎么走、保护什么时候动作、降额曲线对不对 |
-| `fsbb_switching.slx`（开关级） | 10~20 ms | 四路门极时序对不对、死区够不够、纹波多大、模式切换有没有冲击 |
+| `bms_dcdc_joint.slx`（平均化） | 几百秒 | SOC 怎么走、保护何时动作、降额曲线对不对 |
+| `fsbb_vref_auto.slx`（开关级） | 100 ms | 门极时序、死区、纹波、Vref 变化时模式自动切换对不对 |
 
-**不要试图用一个模型回答所有问题**，这是我一开始就该说清楚的。
-
----
+100 kHz、Ts=1e-7 跑 330 s 需要 10⁹ 步量级，不现实；长时场景只能平均化。
 
 ## 6. 文件清单
 
@@ -281,19 +277,23 @@ bms-dcdc/
 │   ├── build_joint_model.m       程序化建模脚本
 │   ├── run_joint_model.m         四场景：跑仿真、出图、导 CSV、打印事件
 │   ├── verify_protocol.m         产出命令帧供 Python 核对
-│   ├── fsbb_switching.slx        开关级四开关模型（脚本生成）
-│   ├── build_fsbb_switching.m    开关级建模脚本
-│   ├── run_switching_validation.m 开关级 5 工况 + 模式切换验证
+│   ├── fsbb_vref_auto.slx        开关级底座 + Vref 自动切换（由 FSBB.slx 生成）
+│   ├── build_fsbb_auto.m         复制 FSBB.slx → 用代码块替换 PI/PWM
+│   ├── probe_steps.m             Vref 阶梯 60→24→12→42→60 V 验证
+│   ├── probe_vrefs.m             稳态扫描 Vref ∈ {60,42,24,12} V
+│   ├── validate_fsbb_auto.m      Buck/Boost 两点：误差/纹波/fsw/死区/iL
 │   ├── fcn/                      模型里的 MATLAB Function 源码
 │   │   ├── BMSCore.m             BMS 保护/降额/CAN 打包 + 模式判定
 │   │   ├── PowerStage.m          平均化功率级 + 电池
 │   │   ├── Ctrl.m                前馈 + 模式相关 PI
 │   │   ├── CanRx.m               命令帧解析
-│   │   ├── GateGen.m             四路门极 + 死区（开关级）
+│   │   ├── Supervisor.m          Vref→模式 + PI + 前馈（开关级）
+│   │   ├── GateGenFSBB.m         四路门极 + 200 ns 死区（开关级）
 │   │   └── PICtrl.m              PI（备用纯函数路径）
-│   └── out/                      波形 PNG + 10 Hz 降采样 CSV + 开关级 CSV
-├── FSBB.slx                      你给的参考模型（**有 bug，别直接开**）
-├── FSBB_fixed.slx                修好块名的版本（**用这个**）
+│   ├── csrc/                     控制律 C 版（fsbb_ctrl.c/.h，主机测试）
+│   └── out/                      波形 PNG + 降采样 CSV + 开关级 CSV
+├── FSBB.slx                      你给的四开关底座（R2024b 实测可开）
+├── FSBB_fixed.slx                修好块名的版本（历史备份）
 ├── refs/                         5 个第三方仓库（.gitignore，需自己 clone）
 └── bms-node/                     你的 BMS 固件仓库（.gitignore）
 ```
@@ -315,8 +315,9 @@ cd simulink && /d/MATLAB/bin/matlab.exe -batch "build_joint_model"
 # 3. 四场景仿真 + 出图 + 导 CSV
 cd simulink && /d/MATLAB/bin/matlab.exe -batch "run_joint_model"
 
-# 4. 开关级：重建 + 5 工况验证
-cd simulink && /d/MATLAB/bin/matlab.exe -batch "build_fsbb_switching"
+# 4. 开关级：在 FSBB.slx 上重建 + Vref 阶梯验证
+cd simulink && /d/MATLAB/bin/matlab.exe -batch "build_fsbb_auto"
+cd simulink && /d/MATLAB/bin/matlab.exe -batch "probe_steps"
 cd simulink && /d/MATLAB/bin/matlab.exe -batch "run_switching_validation"
 
 # 5. Python 侧协议自检
@@ -349,7 +350,7 @@ python tools/can_codec.py
 13. **`sps_lib/...` 和 `powerlib/...` 都能加载**；本项目统一用 `sps_lib`（块路径更直观）。
 14. **`Transport Delay` 在离散求解器下不可靠** —— 死区用 `Unit Delay` 串联实现。
 15. **代理端口每次会话都变**，别硬编码。
-16. **`powergui` 离散步长是 `SampleTime` 不是 `Ts`**（见 §5.3），写错静默按 5e-5 跑。
+16. **`powergui` 离散步长是 `SampleTime` 不是 `Ts`**（见 §5.4），写错静默按 5e-5 跑。
 17. **`PortConnectivity` 没有 `Name` 字段**，块名要 `get_param(handle,'Name')`。
 18. **`Voltage Measurement` 两个端口都是 `LConn`**；直流源 `LConn` 是负端。
 19. **电感不能设初始电流**，只预充电容。
@@ -359,7 +360,7 @@ python tools/can_codec.py
 
 ## 9. 已知风险 / 需要你确认的事
 
-1. **令牌**：你给的 `ghp_...` 已经出现在聊天记录里，建议去
+1. **令牌**：仓库里没有任何令牌；之前会话里出现过的 `ghp_...` 只存在于聊天记录，建议去
    https://github.com/settings/tokens 删掉，以后用 Git Credential Manager 走浏览器授权。
 2. **`FSBB.slx` 版权**：它来自 CSDN 博客。我在 `FSBB_fixed.slx` 里只做了块名修复，
    没有声称它是我的作品。如果要公开分发，注意原作者授权。
@@ -373,10 +374,17 @@ python tools/can_codec.py
 
 ## 10. 下一步
 
-开关级已经能跑，剩下最值钱的一步是**把 BMS 接进开关级**：
+**建议的先后顺序**（按"投入产出比"排）：
 
-1. 复制 `build_fsbb_switching.m` 的功率级，把 `duty/mode` 换成 `Ctrl` + `BMSCore` 的输出；
-2. 电流环/电压环用 `Ctrl.m`，增益调度按 `Vref` 查表；
-3. 跑 20~50 ms，看模式切换（60→24→12 V）时的电感电流冲击和母线过冲。
+1. **把 BMS 的 Vref 包络接进开关级**：`fsbb_vref_auto.slx` 里 `vref` 现在是 From Workspace；
+   把 `BMSCore` 的输出打包成 timeseries 喂进去，就能验证"SOC 降额时 Vref 变化，
+   变换器跟着变"的整条链路（目前只验证了 Vref 阶跃本身）。
+2. **处理上电冲击**：加预充电阻/软启动斜坡，或者让 `Supervisor` 在 `vout<Vin`
+   期间限制占空比上升斜率；现在 0→60 V 有 71.5 V 过冲。
+3. **`bms-node` 固件侧 CAN**：按 `docs/can_protocol.md` 实现 8 字节帧的打包/解析 +
+   CRC-8/J1850，和 `tools/can_codec.py` 逐字节对拍；本机有 gcc（CLion MinGW 13.1），
+   可以先在 PC 上编译单元测试，再上板。
+4. **HIL**：需要硬件，本机做不了。
 
-再往后是 `bms-node` 固件侧 CAN 与 HIL；那需要 gcc / 硬件，本机做不了。
+**不建议**：把开关级模型拉到几秒去跑 SOC 场景——100 kHz/1e-7 下不现实，
+长时问题继续用平均化模型回答。

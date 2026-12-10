@@ -22,14 +22,18 @@ bms-dcdc/
 │   ├── build_joint_model.m    程序化建模：改参数跑一次就重建
 │   ├── run_joint_model.m      四个场景：跑仿真、出图、导 CSV、打印关键事件
 │   ├── verify_protocol.m      用固定工况产出命令帧，供 Python 核对
-│   ├── fsbb_switching.slx     开关级四开关模型（脚本生成）
-│   ├── build_fsbb_switching.m 开关级建模脚本
-│   ├── run_switching_validation.m 开关级 5 工况 + 模式切换验证
-│   ├── fcn/                   模型里的 MATLAB Function 模块源码
+│   ├── fsbb_vref_auto.slx     **开关级底座 + Vref 自动切换**（由 FSBB.slx 脚本生成）
+│   ├── build_fsbb_auto.m      复制 FSBB.slx → 用代码块替换 PI/PWM（可重跑）
+│   ├── probe_steps.m          Vref 阶梯 60→24→12→42→60 V：出图/CSV/指标
+│   ├── probe_vrefs.m          稳态扫描 Vref ∈ {60,42,24,12} V
+│   ├── validate_fsbb_auto.m   Buck/Boost 两点：误差/纹波/fsw/死区/iL 峰值
+│   ├── fcn/                   代码化 PI 与 PWM：Supervisor.m / GateGenFSBB.m
+│   ├── csrc/fsbb_ctrl.c       同一控制律的 C 实现（可编译成主机测试程序）
 │   └── out/                   仿真结果（波形 PNG + CSV）
-├── FSBB.slx                   四开关参考模型（CSDN 来源，块名含换行会崩 MATLAB，别直接开）
-├── FSBB_fixed.slx             修好块名的版本（**用这个**，见 HANDOVER §4）
-│                              上面两个是第三方来源，仅本地保留，不随仓库分发
+├── FSBB.slx                   **四开关开关级底座**（CSDN 来源；本机 R2024b 实测可打开）
+├── FSBB_fixed.slx             修好块名的版本（见 HANDOVER §4）
+│                              两个都是第三方来源，仅本地保留，不随仓库分发；
+│                              fsbb_vref_auto.slx 是 build_fsbb_auto.m 从 FSBB.slx 复制生成的
 └── refs/                      参考仓库（未纳入版本库，获取方式见下）
 ```
 
@@ -150,6 +154,28 @@ run_joint_model          % 建模 + 跑四场景 + 出图 + 导 CSV
 build_joint_model        % 生成 bms_dcdc_joint.slx
 ```
 
+### 开关级模型：在 FSBB.slx 上加自动切换的 PI/PWM
+
+```matlab
+cd simulink
+build_fsbb_auto          % 复制 FSBB.slx → fsbb_vref_auto.slx，替换 PI/PWM 为代码块
+probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_vref_steps.{png,csv,mat}
+validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
+```
+
+C 版本（同一套控制律，用来证明它能落固件；本机 MinGW gcc 13.1）：
+
+```bash
+# 本机 gcc 在 CLion 自带的 MinGW 里，先加进 PATH
+export PATH="/d/dsy/Clion/CLion 2025.1/bin/mingw/bin:$PATH"
+gcc -O2 -std=c99 -Wall -o tools/fsbb_ctrl_test.exe \
+    simulink/csrc/fsbb_ctrl.c tools/fsbb_ctrl_test.c -Isimulink/csrc
+./tools/fsbb_ctrl_test
+```
+
+输出是一条 Vref 阶梯曲线（60→24→12→42→60 V）和一张门极真值表，
+用来证明同一套控制律离开 Simulink 也能跑、门极没有直通。
+
 模型是**脚本生成**的，不是手工拖出来的。理由很实际：参数一改就要重画一遍是人力的浪费，  
 而且手工模型没法进版本库 diff。
 
@@ -220,50 +246,64 @@ Clock/Rload/Icharger/BMS_alive/VrefCmd                     ← 场景输入
 
 **未做 / 有边界**
 
-- **开关级模型已建并验证**：`simulink/fsbb_switching.slx`（4 个真实 MOSFET、100 kHz、
-  200 ns 死区、L=100 uH、C=100 uF、18 Ω），五个稳态工况 + 60→12 V 模式切换全部通过，
-  见 `simulink/out/switching_validation.csv`。它只跑 10~12 ms，不能替代平均化模型跑长时场景。
+- **开关级模型是在 FSBB.slx 底座上改的**：`fsbb_vref_auto.slx` 由脚本生成，
+  PI/PWM 全部是代码（`Supervisor.m` / `GateGenFSBB.m`），Vref 变化时自动切 BUCK/BOOST。
+  Buck 12 V 误差 −0.09%、纹波 0.085 V；Boost 60 V 误差 −1.10%、纹波 0.703 V；
+  Vref 阶梯 60→24→12→42→60 V 全段误差 ≤1.4%。上电 0→60 V 有 71.5 V 冲击（无预充模型）。
 - 电池是 OCV 查表 + 安时积分 + 内阻，没有 RC 极化环节，也没有温升。
 - 协议在仿真里是**函数调用**，没有真的跑 CAN 报文（没有硬件在环）。
-- 固件侧只交付了协议规格，没有改 `bms-node` 的代码，也没有编译验证
-  （本机无 gcc / MSVC，`make test` 跑不了）。
+- `bms-node` 固件没有接进本仓库构建（协议规格已交付）；`simulink/csrc` 的 C 控制律
+  用本机 MinGW gcc 13.1 编译成主机测试程序验证过，但还没编进任何 MCU 工程。
 
 ---
 
-## 开关级验证（已完成）
+## 开关级验证：FSBB 底座 + 代码化 PI/PWM（已完成）
 
-文件：
+**这版是按"在 FSBB.slx 上加，而不是另建一个模型"做的**：`build_fsbb_auto.m` 复制
+`FSBB.slx`，删掉原来的固定占空比 PWM 与 Constant 模块，换上两个 MATLAB Function：
 
 | 文件 | 作用 |
 |---|---|
-| `simulink/build_fsbb_switching.m` | 程序化搭建 `fsbb_switching.slx`（可重跑） |
-| `simulink/fcn/GateGen.m` | 四路门极 + 200 ns 死区（MATLAB Function 源码） |
-| `simulink/run_switching_validation.m` | 五个稳态工况 + 模式切换，出 CSV/PNG |
+| `simulink/fcn/Supervisor.m` | 根据 `vref_cmd` 自动判 BUCK/BOOST/MIX，PI + 前馈出占空比 `d` 与 `mode` |
+| `simulink/fcn/GateGenFSBB.m` | 150 kHz、200 ns 死区，把 `d` 拆成 4 路门极（S1/S2 为 A 桥臂，S3/S4 为 B 桥臂） |
+| `simulink/csrc/fsbb_ctrl.c` | 同一控制律的 C 实现，可编译成主机测试程序 |
 
 ```bash
 cd simulink
-/d/MATLAB/bin/matlab.exe -batch "build_fsbb_switching"
-/d/MATLAB/bin/matlab.exe -batch "run_switching_validation"
+/d/MATLAB/bin/matlab.exe -batch "build_fsbb_auto"   # 生成 fsbb_vref_auto.slx
+/d/MATLAB/bin/matlab.exe -batch "probe_steps"       # Vref 阶梯，出图/CSV
+/d/MATLAB/bin/matlab.exe -batch "validate_fsbb_auto" # 两点稳态指标
 ```
 
-结果（Vin=42 V，2026-12-10，R2024b）：
+### Vref 阶梯 60→24→12→42→60 V（20 ms 一段，100 ms 总长）
 
-| 工况 | 模式 | D | Vout | 目标 | 误差 | 纹波 | 直通 |
-|---|---|---|---|---|---|---|---|
-| buck_25V | BUCK | 0.600 | 25.52 V | 25.20 V | +1.3% | 0.20 V | 0 |
-| buck_12V | BUCK | 0.286 | 12.09 V | 12.01 V | +0.6% | 0.12 V | 0 |
-| boost_60V | BOOST | 0.300 | 59.87 V | 60.00 V | −0.2% | 0.40 V | 0 |
-| mix_60V | MIX | 0.588 | 59.81 V | 59.94 V | −0.2% | 0.71 V | 0 |
-| mix_17V | MIX | 0.286 | 17.00 V | 16.82 V | +1.0% | 0.20 V | 0 |
-| 60→12 V 切换 | BOOST→BUCK | — | 12.16 V | 12 V | +1.3% | — | 0 |
+| 段 | Vref | 稳态 Vout | 误差 | 纹波 | d | 自动选到的模式 |
+|---|---|---|---|---|---|---|
+| 1 | 60 V | 59.18 V | −1.37% | 0.70 V | 0.148 | BOOST |
+| 2 | 24 V | 24.07 V | +0.31% | 0.38 V | 0.500 | BUCK |
+| 3 | 12 V | 12.00 V | +0.01% | 0.04 V | 0.242 | BUCK |
+| 4 | 42 V | 41.94 V | −0.13% | 0.06 V | 0.889 | BUCK |
+| 5 | 60 V | 59.43 V | −0.95% | 0.90 V | 0.191 | BOOST |
 
-要点：
+模式切换由 Vref 与 Vin(=48 V) 的电压比决定，带 3 V 回差（`Supervisor.m`），
+不需要外部告诉它"现在该升压还是降压"。
 
-- 每桥臂的互补管之间插 200 ns 死区，**不是**缩短占空比：`S1` 开满 `d`，`S2` 在 `d+dd`
-  才开；升压/混合桥臂用 `dh = 1-d-2*dd`，保证 `S4` 的开通时间正好是 `d`。否则升压比会
-  少掉 `2*dd`（实测 60 V 只会到 56.8 V）。
-- 求解器 `FixedStepDiscrete 1e-7`，`powergui` 的离散步长参数是 **`SampleTime`**，
-  不是 `Ts`（`Ts` 是 FFT 页签的参数，改了没用）。
-- 起跑只预充电容到目标电压，**不要给电感设初始电流**（会以 32810 A 爆炸）。
+### 两点稳态指标（`out/fsbb_auto_validation.csv`）
 
-下一步可做：把 BMS 的 Vref 包络接进开关级模型（目前占空比由脚本给定），以及 HIL。
+| 工况 | d | Vout | 误差 | 纹波 | iL 峰值 |
+|---|---|---|---|---|---|
+| Buck 12 V | 0.245 | 11.989 V | −0.09% | 0.085 V | 8.3 A |
+| Boost 60 V | 0.192 | 59.339 V | −1.10% | 0.703 V | 20.7 A |
+
+Buck 点由门极日志反推开关频率 150.0 kHz、死区 400 ns（量化到 0.1 us 采样，
+物理设定 200 ns）。Boost 点的门极日志存在抽取混叠，fsw 记为 n/a，不作为指标。
+
+### 必须说清的边界
+
+- **上电冲击**：输出电容初始电压为 0，模型里没有预充路径，0→60 V 启动时 Vout 冲到
+  **71.5 V（0.56 ms）**才被 PI 拉回。实际硬件要靠预充电阻/软启动解决，仿真没有假装它不存在。
+- 控制律用**慢速电压环 + 电流限幅**：iL 超过 8 A 时占空比回调，稳态纹波 0.04~0.9 V；
+  没有做逐周期峰值电流模式。
+- 电池仍是 OCV+安时积分+内阻的平均化模型，开关级只验证"功率级 + 控制 + PWM"这一层。
+- 与平均化模型是两套独立模型：平均化模型跑 400 s 长时场景，开关级模型跑 100 ms
+  验证控制与门极时序，两者不共享状态。
