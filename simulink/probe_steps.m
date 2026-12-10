@@ -6,7 +6,7 @@ Tend = 0.100;
 set_param(m, 'StopTime', num2str(Tend));
 edges = [0 0.020 0.040 0.060 0.080];   % value holds from edges(k) to edges(k+1)/(end)
 vrefs = [60 24 12 42 60];
-assignin('base', 'vref_ts', timeseries(vrefs, edges));
+assignin(get_param('fsbb_vref_auto', 'ModelWorkspace'), 'vref_ts', timeseries(vrefs, edges));
 sim(m);
 V = evalin('base', 'log_Vout'); d = evalin('base', 'log_d');
 IL = evalin('base', 'log_IL'); R = evalin('base', 'log_Vref');

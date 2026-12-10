@@ -93,6 +93,13 @@ A(P('MuxGates').Outport(1), P('log_S').Inport(1));
 % --- time step ------------------------------------------------------------
 set_param(m, 'StopTime', '1.2e-2');
 set_param([m '/powergui'], 'SimulationMode', 'Discrete', 'SampleTime', '1e-7');
+
+% --- self-contained default: keep a copy of vref_ts inside the model
+% workspace so the .slx opens and runs on its own.  Scripts that assign
+% vref_ts in the base workspace still take precedence (base beats model ws).
+hws = get_param(m, 'ModelWorkspace');
+assignin(hws, 'vref_ts', timeseries([60 60], [0 0.2]));
+
 save_system(m, dst);
 fprintf('built %s\n', dst);
 end

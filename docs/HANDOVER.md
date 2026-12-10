@@ -195,7 +195,9 @@ ent = re.compile(r'&#(?:x[aA]|10|13);|&#[xX][dD];')
 3. 加 `Supervisor`（MATLAB Function：自动判模式 + PI + 前馈）和 `GateGenFSBB`
    （MATLAB Function：150 kHz、200 ns 死区，拆 4 路门极）；
 4. 加 `Clock`、`vref`（From Workspace，变量 `vref_ts`）和 6 路 `To Workspace` 记录
-   （`log_Vout/log_IL/log_Vref/log_d/log_mode/log_S`）；
+   （`log_Vout/log_IL/log_Vref/log_d/log_mode/log_S`）。`vref_ts` 的默认值（60 V 常值）
+   写进模型的 **Model Workspace**，这样单独打开 .slx 就能跑；改 Vref 时改这里
+   （优先级高于 base，脚本里也是 `assignin(get_param(m,'ModelWorkspace'),...)`）；
 5. 门极经原来的 `Goto1..Goto4` 标签接到 4 个 `Mosfet`，**接线沿用原模型**。
 
 原模型保留的东西：48 V 直流源、L=220 µH、RC 负载（100 µF + 0.01 Ω、R=60 Ω）、

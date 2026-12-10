@@ -163,6 +163,13 @@ probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_v
 validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
 ```
 
+模型**自带默认工况**：`vref_ts` 存在 `fsbb_vref_auto.slx` 的 Model Workspace 里
+（默认 60 V 常值，跑 12 ms），所以双击打开、点 Run 就能跑，不需要先在 base 里
+造变量。要换目标电压，改 Model Workspace 里的 `vref_ts`（或运行
+`probe_steps`/`probe_vrefs`/`validate_fsbb_auto`，它们会覆盖这个变量）。
+注意 **Model Workspace 的优先级高于 base**，只往 base 里 `assignin('vref_ts',…)`
+是不会生效的。
+
 C 版本（同一套控制律，用来证明它能落固件；本机 MinGW gcc 13.1）：
 
 ```bash
