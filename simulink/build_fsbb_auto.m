@@ -4,6 +4,8 @@ function build_fsbb_auto()
 %   Power stage, source, load, sensors, scopes and tags of FSBB.slx are kept
 %   unchanged; only 'closedloop', 'pwm generator' and 'Constant1' are removed.
 %   Saves fsbb_vref_auto.slx next to this file.
+%   NOTE: this rebuilds from FSBB.slx and OVERWRITES fsbb_vref_auto.slx,
+%         including any manual layout tidy-up. Only run it to start over.
 
 here = fileparts(mfilename('fullpath'));
 addpath(here);
@@ -44,9 +46,14 @@ add_block('simulink/User-Defined Functions/MATLAB Function', [m '/GateGenFSBB'],
 set_mfcn_code([m '/GateGenFSBB'], fileread(fullfile(here, 'fcn', 'GateGenFSBB.m')));
 
 add_block('simulink/Sources/Clock', [m '/Clock'], 'Position', pos(40, 200, 70, 230));
-add_block('simulink/Sources/From Workspace', [m '/vref'], 'Position', pos(40, 120, 100, 150), ...
-    'VariableName', 'vref_ts', 'SampleTime', '1e-6', 'Interpolate', 'off', ...
-    'OutputAfterFinalValue', 'Holding final value');
+% user-facing target voltage: double-click this Constant to change it (12..60 V)
+add_block('simulink/Sources/Constant', [m '/vref'], 'Position', pos(40, 120, 100, 150), ...
+    'Value', '60');
+try
+    a = Simulink.Annotation(m, '目标母线电压：双击 vref 块改 Value（12~60 V）');
+    a.Position = pos(20, 158, 260, 178); a.FontSize = 9;
+catch
+end
 
 % --- logging --------------------------------------------------------------
 logv = {'log_Vout', 'From5'; 'log_IL', 'From15'; 'log_Vref', 'vref'};
@@ -93,12 +100,6 @@ A(P('MuxGates').Outport(1), P('log_S').Inport(1));
 % --- time step ------------------------------------------------------------
 set_param(m, 'StopTime', '1.2e-2');
 set_param([m '/powergui'], 'SimulationMode', 'Discrete', 'SampleTime', '1e-7');
-
-% --- self-contained default: keep a copy of vref_ts inside the model
-% workspace so the .slx opens and runs on its own.  Scripts that assign
-% vref_ts in the base workspace still take precedence (base beats model ws).
-hws = get_param(m, 'ModelWorkspace');
-assignin(hws, 'vref_ts', timeseries([60 60], [0 0.2]));
 
 save_system(m, dst);
 fprintf('built %s\n', dst);

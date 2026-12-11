@@ -163,12 +163,13 @@ probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_v
 validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
 ```
 
-模型**自带默认工况**：`vref_ts` 存在 `fsbb_vref_auto.slx` 的 Model Workspace 里
-（默认 60 V 常值，跑 12 ms），所以双击打开、点 Run 就能跑，不需要先在 base 里
-造变量。要换目标电压，改 Model Workspace 里的 `vref_ts`（或运行
-`probe_steps`/`probe_vrefs`/`validate_fsbb_auto`，它们会覆盖这个变量）。
-注意 **Model Workspace 的优先级高于 base**，只往 base 里 `assignin('vref_ts',…)`
-是不会生效的。
+**改目标电压最简单的方法**：双击模型里的 `vref` 块（标签在块上方），把
+`Value` 改成你要的电压（**12–60 V**），点 Run。全范围都验证过：12 V（Buck，
+实测 12.00 V）、24 V（Buck）、42 V（Buck/Boost 混合）、60 V（Boost）；
+典型误差 ≤1.5%，阶跃 60→24→12→42→60 的跟踪见 `out/fsbb_vref_steps.png`。
+脚本 (`probe_steps`/`probe_vrefs`/`validate_fsbb_auto`) 直接用 `set_param` 改这个
+`Constant`；其中 `probe_steps` 为了跑阶梯会临时复制一个副本、把 `vref` 换成
+`From Workspace`，**不会动你的模型文件**。
 
 C 版本（同一套控制律，用来证明它能落固件；本机 MinGW gcc 13.1）：
 

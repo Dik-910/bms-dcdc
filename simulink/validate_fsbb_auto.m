@@ -23,7 +23,7 @@ rows  = {};
 fig   = figure('Visible', 'off', 'Position', [100 100 1000 700]);
 for k = 1:numel(cases)
     vref = cases(k);
-    assignin(get_param(mdl, 'ModelWorkspace'), 'vref_ts', timeseries([vref vref], [0 Tend]));
+    set_param([mdl '/vref'], 'Value', num2str(vref));
     sim(mdl);
     V = log_Vout; D = log_d; S = log_S; M = log_mode; IL = log_IL;
     t = V.time; v = V.signals.values(:); s = S.signals.values; ts = S.time;

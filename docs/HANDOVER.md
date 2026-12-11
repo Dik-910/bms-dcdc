@@ -194,10 +194,10 @@ ent = re.compile(r'&#(?:x[aA]|10|13);|&#[xX][dD];')
 2. 删掉原来的 `closedloop`（PI）、`pwm generator`（固定占空比）、`Constant1`；
 3. 加 `Supervisor`（MATLAB Function：自动判模式 + PI + 前馈）和 `GateGenFSBB`
    （MATLAB Function：150 kHz、200 ns 死区，拆 4 路门极）；
-4. 加 `Clock`、`vref`（From Workspace，变量 `vref_ts`）和 6 路 `To Workspace` 记录
-   （`log_Vout/log_IL/log_Vref/log_d/log_mode/log_S`）。`vref_ts` 的默认值（60 V 常值）
-   写进模型的 **Model Workspace**，这样单独打开 .slx 就能跑；改 Vref 时改这里
-   （优先级高于 base，脚本里也是 `assignin(get_param(m,'ModelWorkspace'),...)`）；
+4. 加 `Clock`、`vref`（**Constant**，值即目标母线电压，默认 60 V）和 6 路 `To Workspace`
+   记录（`log_Vout/log_IL/log_Vref/log_d/log_mode/log_S`）。模型自包含、打开即可 Run；
+   换目标电压就是双击 `vref` 改 `Value`（12–60 V）。脚本用 `set_param` 改它，
+   `probe_steps` 跑阶梯时复制临时副本、把 `vref` 换成 `From Workspace`，不改主模型；
 5. 门极经原来的 `Goto1..Goto4` 标签接到 4 个 `Mosfet`，**接线沿用原模型**。
 
 原模型保留的东西：48 V 直流源、L=220 µH、RC 负载（100 µF + 0.01 Ω、R=60 Ω）、
@@ -378,9 +378,10 @@ python tools/can_codec.py
 
 **建议的先后顺序**（按"投入产出比"排）：
 
-1. **把 BMS 的 Vref 包络接进开关级**：`fsbb_vref_auto.slx` 里 `vref` 现在是 From Workspace；
-   把 `BMSCore` 的输出打包成 timeseries 喂进去，就能验证"SOC 降额时 Vref 变化，
-   变换器跟着变"的整条链路（目前只验证了 Vref 阶跃本身）。
+1. **把 BMS 的 Vref 包络接进开关级**：`fsbb_vref_auto.slx` 里 `vref` 现在是 Constant，
+   用 `From Workspace` + `BMSCore` 的输出 timeseries 替换它（或加一个 Switch 切换
+   "手动设定/上位机包络"），就能验证"SOC 降额时 Vref 变化，变换器跟着变"的整条链路
+   （目前只验证了 Vref 阶跃本身）。
 2. **处理上电冲击**：加预充电阻/软启动斜坡，或者让 `Supervisor` 在 `vout<Vin`
    期间限制占空比上升斜率；现在 0→60 V 有 71.5 V 过冲。
 3. **`bms-node` 固件侧 CAN**：按 `docs/can_protocol.md` 实现 8 字节帧的打包/解析 +
