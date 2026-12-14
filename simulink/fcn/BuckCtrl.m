@@ -4,7 +4,7 @@ function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2) %#codegen
 %   Runs only when en = 1 (Vref <= 11.5 V, see VrefSplit); otherwise d2 = 0
 %   and both buck gates are held off.
 %
-%   The buck LC (L2 = 22 uH, C2 = 100 uF, Q ~= 7 with a 3.3 ohm load) rings at
+%   The buck LC (L2 = 22 uH, C2 = 330 uF, Q ~= 7 with a 3.3 ohm load) rings at
 %   3.3 kHz.  With pure feed-forward (v2r/v1) that ring is undamped and shows
 %   up as ~0.6 V p-p on V2.  A virtual resistance term on the inductor current
 %   damps it:  d = v2r/v1 - Rd*(iL2 - v2/R2)/v1.
@@ -17,8 +17,8 @@ function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2) %#codegen
 %   iL2  : buck inductor current [A]
 
 Ts   = 1e-6;      % regulator grid
-Kp   = 0.01;      % slow PI trim (spread compensation)
-Ki   = 100;
+Kp   = 0.10;      % PI trim: faster load transient
+Ki   = 600;
 Rd   = 1.0;       % virtual resistance [ohm] for LC damping
 R2   = 3.3;       % load at the schematic [ohm]
 dmin = 0.02; dmax = 0.95;

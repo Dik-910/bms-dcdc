@@ -49,6 +49,7 @@ add_line(m, 'F_vref1/1', 'VrefSplit/1', 'autorouting', 'on');
 add_line(m, 'F_vref2/1', 'log_Vref/1', 'autorouting', 'on');
 add_line(m, 'C_mode/1', 'VrefSplit/2', 'autorouting', 'on');
 add_line(m, 'VrefSplit/1', 'Supervisor/2', 'autorouting', 'on');
+
 add_block('simulink/Sinks/Terminator', [m '/Term_mode'], 'Position', [200 300 220 320]);
 add_line(m, 'VrefSplit/4', 'Term_mode/1', 'autorouting', 'on');
 
@@ -58,7 +59,8 @@ add_block([m '/Mosfet2'], [m '/Q6'], 'Position', [980 690 1030 730]);
 add_block([m '/Series RLC Branch'], [m '/L2'], 'Position', [1080 650 1110 690]);
 set_param([m '/L2'], 'Inductance', '22e-6');
 add_block([m '/Series RLC Branch2'], [m '/C2'], 'Position', [1160 650 1190 690]);
-set_param([m '/C2'], 'Capacitance', '100e-6', 'Resistance', '0.01');
+set_param([m '/C2'], 'Capacitance', '330e-6', 'Resistance', '0.01');   % bigger cap: load-step dip
+set_param([m '/Series RLC Branch2'], 'Capacitance', '330e-6');       % stage-1 cap: V1 sag
 add_block([m '/Series RLC Branch4'], [m '/Rload'], 'Position', [1240 640 1270 680]);
 set_param([m '/Rload'], 'Resistance', '3.3');
 add_block([m '/Current Measurement'], [m '/CM2'], 'Position', [1050 650 1070 690]);

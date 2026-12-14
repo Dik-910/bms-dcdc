@@ -45,6 +45,7 @@ bms-dcdc/
 ├── docs/
 │   ├── can_protocol.md              BMS ↔ DC-DC 应用层协议（唯一真源）
 │   ├── bms_dcdc.dbc                 两条报文的 DBC（can-studio/PCAN-View 直接读）
+│   ├── 调参指南.md                   参数在哪个文件、怎么调 PI/PWM、升降压逻辑
 │   └── HANDOVER.md                  交接文档：现状、未完成项、环境问题
 ├── tools/
 │   ├── can_codec.py                 协议编解码基准实现
@@ -140,7 +141,7 @@ probe_casc_sw        % 60/24/12/5/3.3 V 五点，出 out/casc_sw_*.png + csv
 
 模型里同样只有一个 `vref` 常数块：≥12.5 V 第一级直出，≤11.5 V 第一级稳压 12 V、
 二级 Buck 自动接管（回差 11.5/12.5 V），无需改任何开关。波形逐图说明见
-`docs/仿真验证报告_开关级级联.docx`。
+`docs/仿真验证报告_开关级级联.docx`；每个参数在哪、怎么调见 `docs/调参指南.md`。
 
 **看清模型的三个位置**（模型已整理成三块，打开后从左到右读）：
 
@@ -153,9 +154,9 @@ probe_casc_sw        % 60/24/12/5/3.3 V 五点，出 out/casc_sw_*.png + csv
 补充实验（出图在 `simulink/out/`）：
 
 ```matlab
-probe_ocp        % 短路 0.33 Ω：iL2 峰值 3.43 A（保护 3.0 A），V2 跌到 0.91 V
-probe_load2      % 负载 1 A→2 A：V2 跌落 686 mV，9.1 ms 恢复
-probe_bigstep    % 60 V→3.3 V 大信号：V1 最低 9.82 V，V2 超调 1.2%
+probe_ocp        % 短路 0.33 Ω：iL2 峰值 3.36 A（保护 3.0 A），V2 跌到 0.90 V
+probe_load2      % 负载 1 A→2 A：V2 跌落 407 mV，1.3 ms 恢复
+probe_bigstep    % 60 V→3.3 V 大信号：V1 瞬时最低 4.54 V，V2 峰值 3.45 V
 ```
 
 两个开关级模型的分工：
