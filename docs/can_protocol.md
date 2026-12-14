@@ -178,3 +178,19 @@ BMS                                    DC-DC
 
 BMS 主动下发的 `STOP` 与从机自行超时判定的 `FAULT` 是两条独立路径：
 前者是正常工况，后者是 BMS 失效时的兜底。两条都必须有。
+
+---
+
+## 8. 仿真里的帧级链路
+
+`simulink/bms_dcdc_joint.slx` 不是信号直连，而是按上面的时序搬字节：
+
+| 模块 | 作用 |
+|---|---|
+| `CanLink.m` | 命令帧每 100 ms 上“总线”，接收端看到的是上一帧（≈100 ms 延迟）；`DropAfter>0` 时冻结 alive，模拟断链 |
+| `CanSts.m` | DC-DC 每 100 ms 打包 `DC_STS`（state/vbus/ibus/duty/fault/CRC） |
+| `CanRxSts.m` | BMS 侧解 `DC_STS`，alive 停走 500 ms 判 `TIMEOUT` |
+
+因此场景 C 的 60 s 停机不是“信号一断就停”，而是“alive 计数不再加一 → 500 ms 后
+`CanRx` 判超时 → duty/vref 归零”。自检脚本 `simulink/check_can_link.m` 把这条路径
+跑成断言：1.0 s 断链，1.4 s 超时（最后一帧 0.9 s + 500 ms），duty 归零。

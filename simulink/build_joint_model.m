@@ -30,6 +30,8 @@ end
 new_system(mdl);
 
 set_param(mdl, ...
+    'InitFcn', ['if ~exist(''vref_cmd_ts'',''var''), ' ...
+                'vref_cmd_ts = timeseries(60, [0 1e9]); end'], ...
     'SolverType', 'Fixed-step', ...
     'Solver', 'FixedStepDiscrete', ...
     'FixedStep', '1e-3', ...
@@ -39,7 +41,8 @@ set_param(mdl, ...
     'ReturnWorkspaceOutputs', 'on', ...
     'Description', ['BMS(Master) + 四开关 Buck-Boost(Slave) 联合仿真。' ...
         'PowerStage=平均化拓扑+13S LFP 电池；BMSCore=保护/降额/动态参考值/CAN 帧打包；' ...
-        'CanRx=解析命令帧+alive 计数停走判 500ms 超时；PI_Voltage=电压外环限幅 0~0.9。' ...
+        'CanLink=100ms 帧周期+一帧延迟（可注入断链）；CanRx=解帧+alive 停走判 500ms 超时；' ...
+        'CanSts/CanRxSts=反向状态帧；Ctrl=电压外环含前馈/增益调度与阻尼。' ...
         '四个 Unit Delay 打断代数环，等价于本周期采样、下周期参与控制。']);
 
 R = @(x, y, w, h) [x, y, x + w, y + h];
@@ -107,9 +110,20 @@ add_block('simulink/Discrete/Unit Delay', [mdl '/Delay_Mode'], ...
 add_block('simulink/Discrete/Unit Delay', [mdl '/Delay_Mode2'], ...
     'InitialCondition', '2', 'Position', R(660, 470, 40, 30));
 
+% ---------------------------------------------------------------- CAN 链路模拟
+% 命令帧 100 ms 周期 + 一帧传输延迟；drop_after > 0 时冻结 alive，用来测失效安全
+add_mfcn(mdl, 'CanLink', fullfile(fcnDir, 'CanLink.m'), R(700, 320, 100, 80));
+add_block('simulink/Sources/Constant', [mdl '/DropAfter'], ...
+    'Value', '0', 'Position', R(700, 420, 60, 30));
+% 反向状态帧：DCDC -> BMS，同样 100 ms 一帧
+add_mfcn(mdl, 'CanSts', fullfile(fcnDir, 'CanSts.m'), R(450, 560, 110, 90));
+add_mfcn(mdl, 'CanRxSts', fullfile(fcnDir, 'CanRxSts.m'), R(640, 560, 120, 140));
+add_block('simulink/Signal Routing/Demux', [mdl '/FrameDemux'], ...
+    'Outputs', '8', 'Position', R(560, 560, 10, 160));
+
 % ---------------------------------------------------------------- 记录
 names = {'SOC', 'Vbus', 'Vbat', 'Ibat', 'Duty', 'Vref', 'Prot', 'Timeout', 'Alive', ...
-    'Mode', 'Kp', 'Ki'};
+    'Mode', 'Kp', 'Ki', 'StsVbus', 'StsState', 'StsTimeout'};
 for i = 1:numel(names)
     add_block('simulink/Sinks/To Workspace', [mdl '/log_' names{i}], ...
         'VariableName', names{i}, ...
@@ -137,8 +151,12 @@ add_line(mdl, 'PowerStage/1', 'Delay_Vbus/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/2', 'Delay_Vbat/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/4', 'Delay_SOC/1', 'autorouting', 'on');
 
-add_line(mdl, 'BMSCore/6', 'Delay_Frame/1', 'autorouting', 'on');
-add_line(mdl, 'BMSCore/7', 'Delay_Mode/1', 'autorouting', 'on');
+add_line(mdl, 'BMSCore/6', 'CanLink/1', 'autorouting', 'on');
+add_line(mdl, 'Clock/1', 'CanLink/2', 'autorouting', 'on');
+add_line(mdl, 'DropAfter/1', 'CanLink/3', 'autorouting', 'on');
+add_line(mdl, 'CanLink/1', 'Delay_Frame/1', 'autorouting', 'on');
+% 模式必须从解出来的帧里取，不能直接拿 BMSCore 的输出——否则这条通路绕过 CAN
+add_line(mdl, 'CanRx/2', 'Delay_Mode/1', 'autorouting', 'on');
 add_line(mdl, 'Delay_Mode/1', 'Delay_Mode2/1', 'autorouting', 'on');
 add_line(mdl, 'Delay_Mode2/1', 'PowerStage/10', 'autorouting', 'on');
 add_line(mdl, 'Delay_Frame/1', 'FrameBuf/1', 'autorouting', 'on');
@@ -163,6 +181,17 @@ add_line(mdl, 'PowerStage/4', 'BMSCore/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/2', 'BMSCore/2', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/3', 'BMSCore/3', 'autorouting', 'on');
 
+% 状态帧：DCDC 测量 -> 打包 -> 解析，BMS 侧记录
+add_line(mdl, 'PowerStage/1', 'CanSts/1', 'autorouting', 'on');
+add_line(mdl, 'PowerStage/3', 'CanSts/2', 'autorouting', 'on');
+add_line(mdl, 'PowerStage/6', 'CanSts/3', 'autorouting', 'on');
+add_line(mdl, 'Clock/1', 'CanSts/4', 'autorouting', 'on');
+add_line(mdl, 'CanSts/1', 'FrameDemux/1', 'autorouting', 'on');
+for k = 1:8
+    add_line(mdl, ['FrameDemux/' num2str(k)], ['CanRxSts/' num2str(k)], 'autorouting', 'on');
+end
+add_line(mdl, 'Clock/1', 'CanRxSts/9', 'autorouting', 'on');
+
 add_line(mdl, 'PowerStage/4', 'log_SOC/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/1', 'log_Vbus/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/2', 'log_Vbat/1', 'autorouting', 'on');
@@ -175,6 +204,9 @@ add_line(mdl, 'BMSCore/4', 'log_Alive/1', 'autorouting', 'on');
 add_line(mdl, 'Delay_Mode2/1', 'log_Mode/1', 'autorouting', 'on');
 add_line(mdl, 'Ctrl/2', 'log_Kp/1', 'autorouting', 'on');
 add_line(mdl, 'Ctrl/3', 'log_Ki/1', 'autorouting', 'on');
+add_line(mdl, 'CanRxSts/1', 'log_StsVbus/1', 'autorouting', 'on');
+add_line(mdl, 'CanRxSts/4', 'log_StsState/1', 'autorouting', 'on');
+add_line(mdl, 'CanRxSts/6', 'log_StsTimeout/1', 'autorouting', 'on');
 
 % 编译一次，端口对不上就在构建时报出来，而不是等仿真跑一半
 try

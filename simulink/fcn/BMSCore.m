@@ -159,13 +159,32 @@ else
     mode = mode_lat;                         % 1 BUCK / 2 BOOST / 3 MIX
 end
 
-% ---- alive counter only advances while the BMS is alive ----
-if alive_cmd > 0.5
-    alive_ctr = mod(alive_ctr + 1, 16);
+% ---- CAN producer: one frame per 100 ms, not one per base step ----
+% The alive counter must advance at the protocol period (100 ms). If it moved
+% every 1 ms, the receiver would see it change constantly and the "counter
+% stalled" fail-safe could never fire -- the exact bug this model exists to
+% catch. While the BMS application is hung (alive_cmd = 0) the last frame is
+% simply repeated (TX mailbox keeps resending), so the counter freezes.
+persistent next_tx frame_hold
+if isempty(next_tx)
+    next_tx    = t;
+    frame_hold = zeros(8, 1, 'uint8');
 end
-alive = alive_ctr;
 
-% ---- pack 8 bytes ----
+if alive_cmd > 0.5 && t >= next_tx - 1e-9
+    alive_ctr = mod(alive_ctr + 1, 16);
+    frame_hold = pack_frame(mode, alive_ctr, ilim_chg, ilim_dsg, vref, prot);
+    while t >= next_tx - 1e-9
+        next_tx = next_tx + 0.1;
+    end
+end
+
+alive = alive_ctr;
+frame = frame_hold;
+end
+
+function frame = pack_frame(mode, alive, ilim_chg, ilim_dsg, vref, prot)
+%PACK_FRAME docs/can_protocol.md section 3, byte-for-byte with can_codec.py.
 frame = zeros(8, 1, 'uint8');
 frame(1) = bitor(bitshift(uint8(mode), 4), uint8(alive));
 chg = uint16(round(min(ilim_chg, 6553.5) * 10));

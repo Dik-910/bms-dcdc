@@ -64,6 +64,10 @@
 - 功率级是**平均化模型**（`fcn/PowerStage.m`），不是逐开关。原因见 §5.5
 - 控制：模式判断（BUCK/BOOST/MIX/STOP）→ 前馈 + 增益调度 PI（`fcn/Ctrl.m`）→ 占空比钳位；BMS 决定 `Vref` / 使能 / 限流
 - 模式按 **Vref 与 Vbat 的比值**选，不按充放电方向；判据见 §2.3
+- CAN 是**帧级**而不是信号直连：`fcn/CanLink.m` 每 100 ms 把命令帧搬上“总线”并延迟一帧，
+  `fcn/CanSts.m`/`fcn/CanRxSts.m` 走反方向状态帧；`fcn/CanRx.m` 按 alive 计数停走判 500 ms 超时。
+  自检 `matlab -batch "check_can_link"`：正常时 alive 每 0.1 s 一跳，1.0 s 断链 → 1.4 s 判超时、
+  duty 与 vref 归零。
 
 四场景实测（`simulink/run_joint_model.m` 一次跑完，出图 + 降采样 CSV）：
 
@@ -71,7 +75,7 @@
 |---|---|---|
 | A 放电 | 母线稳 60.0 V，占空比 0.315；SOC 15% 起降额（母线→54 V、D→0.22）；10%（t≈330 s）停机，母线/电流/占空比同时归零 | `D = 1−41.1/60 = 0.315`，`I = 60×3.33/41.1 = 4.88 A` |
 | B 充电 | SOC 94→95%，电池 −3.6 A；95%（t≈199 s）限流归零停机 | — |
-| C 心跳丢失 | BMS 60 s 卡死，从机 **60.6 s** 判超时（500 ms 门限），自行封锁 PWM | — |
+| C 心跳丢失 | BMS 60 s 卡死，alive 停走，从机 **60.5 s** 判超时（500 ms 门限），自行封锁 PWM | — |
 | D 动态母线 | 60→24→12→42→60 V，每 10 s 一步；四段均方根误差 < 0.2 V；模式依次 BOOST→BUCK→BUCK→MIX→BOOST；Kp 在 0.0050/0.0098/0.0025 之间切换 | 24 V: D=24/41≈0.585；12 V: D=12/41≈0.293；42 V(MIX): D=0.5 |
 
 ### 2.3 动态母线 / 自动模式切换（本轮新增）
@@ -340,6 +344,7 @@ bms-dcdc/
 │   ├── build_joint_model.m       程序化建模脚本
 │   ├── run_joint_model.m         四场景：跑仿真、出图、导 CSV、打印事件
 │   ├── verify_protocol.m         产出命令帧供 Python 核对
+│   ├── check_can_link.m          帧级 CAN 自检：alive 周期 + 断链 500 ms 停机
 │   ├── fsbb_vref_auto.slx        开关级底座 + Vref 自动切换（由 FSBB.slx 生成）
 │   ├── build_fsbb_auto.m         复制 FSBB.slx → 用代码块替换 PI/PWM
 │   ├── probe_steps.m             Vref 阶梯 60→24→12→42→60 V 验证
@@ -350,6 +355,9 @@ bms-dcdc/
 │   │   ├── PowerStage.m          平均化功率级 + 电池
 │   │   ├── Ctrl.m                前馈 + 模式相关 PI
 │   │   ├── CanRx.m               命令帧解析
+│   │   ├── CanLink.m             命令帧 100 ms 上总线 + 一帧延迟（可注入断链）
+│   │   ├── CanSts.m              DCDC → BMS 状态帧打包
+│   │   ├── CanRxSts.m            BMS 侧状态帧解析 + alive 超时
 │   │   ├── Supervisor.m          Vref→模式 + PI + 前馈（开关级）
 │   │   ├── GateGenFSBB.m         四路门极 + 200 ns 死区（开关级）
 │   │   └── PICtrl.m              PI（备用纯函数路径）

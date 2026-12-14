@@ -156,13 +156,25 @@ gcc -O2 -std=c99 -Wall -o tools/fsbb_ctrl_test.exe \
 | 层 | 谁和谁说话 | 怎么跑 | 现在有没有 |
 |---|---|---|---|
 | L1 信号级 | `BMSCore` ↔ `PowerStage/Ctrl`（Simulink 内部直连） | `run_joint_model` | 有 |
-| L2 帧级 | BMS 打包 ↔ DCDC 解包（同一台电脑，字节流） | 见下 | 部分：`verify_protocol` 只对帧，不闭环 |
+| L2 帧级 | BMS 打包 ↔ DCDC 解包（同一台电脑，字节流） | `run_joint_model`（`CanLink/CanSts/CanRxSts`） | 有：100 ms 帧周期 + 一帧延迟 + alive 停走 500 ms 超时 |
 | L3 总线级 | BMS 板/上位机 ↔ F334 板（真实 CAN） | `tools/bms_sim.py` + 板子 | 有模拟器，板子未上电 |
 
 L1 是控制律验证，L2 防的是「缩放/字节序/CRC/看门狗」这类只有打包才暴露的错，
 L3 才是真正的联调。**上位机不是 L1/L2 的必需品，L3 才需要。**
 
 ### L2：不接硬件，在电脑上跑帧级闭环
+
+联合仿真自身就是 L2：`bms_dcdc_joint` 里
+
+- `BMSCore` 每 100 ms 把命令打包成一帧（alive 低 4 位、vref、限流、保护字、CRC-8），
+- `CanLink` 按 100 ms 网格把帧搬上“总线”、再延迟一帧（≈100 ms），
+- `CanRx` 解帧、按 alive 计数停走判断 500 ms 超时；超时即封锁 PWM、vref 清零，
+- 反方向 `CanSts → CanRxSts` 走同一条规则，把 vbus/ibus/duty/state/fault 回给 BMS。
+
+这样场景 C（BMS 卡死）验的是真实的“计数不再加一 → 500 ms 后停机”，
+而不是信号直连——旧模型每个基步重打包，alive 每步都跳，超时永远触发不了。
+
+`tools/bms_sim.py` 是同一套协议的 Python 侧实现：
 
 ```bash
 python tools/bms_sim.py --self-test                 # 编解码 + CRC 自检
