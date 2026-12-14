@@ -43,6 +43,8 @@ set_param(mdl, ...
         'PowerStage=平均化拓扑+13S LFP 电池；BMSCore=保护/降额/动态参考值/CAN 帧打包；' ...
         'CanLink=100ms 帧周期+一帧延迟（可注入断链）；CanRx=解帧+alive 停走判 500ms 超时；' ...
         'CanSts/CanRxSts=反向状态帧；Ctrl=电压外环含前馈/增益调度与阻尼。' ...
+        'VrefSplit=第二级降压：Vref<11.5V 时 FSBB 稳压 12V 中间总线，' ...
+        '二级 Buck 前馈分压出 3.3/5V；Vref>=12.5V 时 Buck 关断、直出。' ...
         '四个 Unit Delay 打断代数环，等价于本周期采样、下周期参与控制。']);
 
 R = @(x, y, w, h) [x, y, x + w, y + h];
@@ -80,6 +82,34 @@ add_mfcn(mdl, 'CanRx', fullfile(fcnDir, 'CanRx.m'), R(770, 140, 160, 130));
 % 增益调度 + 前馈；取代原来固定 P=0.005/I=1.5 的 PI（只在 60V boost 附近合适）
 add_mfcn(mdl, 'Ctrl', fullfile(fcnDir, 'Ctrl.m'), R(1000, 40, 120, 100));
 
+% ------------------------------------------------- 第二级降压（低电压目标）
+% Vref < 12 V 时，FSBB 不再跟踪 Vref，而是稳压 12 V 中间总线；二次 Buck
+% 再把 12 V 降到 3.3/5 V。Vref >= 12 V 时 Buck 关断，最终母线 = FSBB 输出。
+add_mfcn(mdl, 'VrefSplit', fullfile(fcnDir, 'VrefSplit.m'), R(900, 300, 90, 80));
+% 二级 Buck：平均模型里 v2 = d2 * v1 是静态映射，d2 直接由前馈给出
+% d2 = vref2 / max(v1, 0.5)，再限幅 [0.02 0.95]；不引入反馈环（反馈环在
+% 低速采样的平均模型中会跨速率振荡，且这里是精确的除法，无需 PI）。
+add_block('simulink/Math Operations/MinMax', [mdl '/BuckDen'], ...
+    'Function', 'max', 'Inputs', '2', 'Position', R(1010, 370, 30, 30));
+add_block('simulink/Sources/Constant', [mdl '/C_05'], ...
+    'Value', '0.5', 'Position', R(960, 400, 40, 30));
+add_block('simulink/Math Operations/Divide', [mdl '/BuckDiv'], ...
+    'Inputs', '*/', 'Position', R(1050, 300, 30, 30));
+add_block('simulink/Discontinuities/Saturation', [mdl '/BuckSat'], ...
+    'UpperLimit', '0.95', 'LowerLimit', '0.02', ...
+    'Position', R(1090, 300, 30, 30));
+add_block('simulink/Math Operations/Product', [mdl '/BuckDuty'], ...
+    'Inputs', '2', 'Position', R(1140, 300, 25, 25));
+add_block('simulink/Math Operations/Product', [mdl '/BuckVout'], ...
+    'Inputs', '2', 'Position', R(1190, 330, 25, 25));
+add_block('simulink/Math Operations/Gain', [mdl '/BuckI2'], ...
+    'Gain', '1/3.3', 'Position', R(1220, 380, 30, 30));
+add_block('simulink/Sources/Constant', [mdl '/Rload2'], ...
+    'Value', '3.3', 'Position', R(40, 370, 55, 30));
+add_block('simulink/Signal Routing/Switch', [mdl '/BusSel'], ...
+    'Criteria', 'u2 > Threshold', 'Threshold', '0.5', ...
+    'Position', R(1250, 280, 40, 30));
+
 % 停机时把占空比真正拉到 0，而不是让积分器保持上次的值
 add_block('simulink/Math Operations/Product', [mdl '/Duty_gate'], ...
     'Inputs', '2', 'Position', R(1130, 60, 30, 30));
@@ -110,6 +140,7 @@ add_block('simulink/Discrete/Unit Delay', [mdl '/Delay_Mode'], ...
 add_block('simulink/Discrete/Unit Delay', [mdl '/Delay_Mode2'], ...
     'InitialCondition', '2', 'Position', R(660, 470, 40, 30));
 
+
 % ---------------------------------------------------------------- CAN 链路模拟
 % 命令帧 100 ms 周期 + 一帧传输延迟；drop_after > 0 时冻结 alive，用来测失效安全
 add_mfcn(mdl, 'CanLink', fullfile(fcnDir, 'CanLink.m'), R(700, 320, 100, 80));
@@ -123,7 +154,8 @@ add_block('simulink/Signal Routing/Demux', [mdl '/FrameDemux'], ...
 
 % ---------------------------------------------------------------- 记录
 names = {'SOC', 'Vbus', 'Vbat', 'Ibat', 'Duty', 'Vref', 'Prot', 'Timeout', 'Alive', ...
-    'Mode', 'Kp', 'Ki', 'StsVbus', 'StsState', 'StsTimeout'};
+    'Mode', 'Kp', 'Ki', 'StsVbus', 'StsState', 'StsTimeout', ...
+    'V1', 'V2', 'D2'};
 for i = 1:numel(names)
     add_block('simulink/Sinks/To Workspace', [mdl '/log_' names{i}], ...
         'VariableName', names{i}, ...
@@ -167,14 +199,33 @@ add_line(mdl, 'CanRx/3', 'PowerStage/8', 'autorouting', 'on');
 add_line(mdl, 'CanRx/4', 'PowerStage/9', 'autorouting', 'on');
 
 add_line(mdl, 'CanRx/5', 'Delay_Vref/1', 'autorouting', 'on');
-add_line(mdl, 'Delay_Vref/1', 'Ctrl/1', 'autorouting', 'on');
+% 参考值先过 VrefSplit：低目标拆成“12V 中间总线 + 二次 Buck 目标”
+add_line(mdl, 'Delay_Vref/1', 'VrefSplit/1', 'autorouting', 'on');
+add_line(mdl, 'CanRx/2', 'VrefSplit/2', 'autorouting', 'on');
+add_line(mdl, 'VrefSplit/1', 'Ctrl/1', 'autorouting', 'on');
 add_line(mdl, 'Delay_Vbus/1', 'Ctrl/2', 'autorouting', 'on');
 add_line(mdl, 'Delay_Vbat/1', 'Ctrl/3', 'autorouting', 'on');
-add_line(mdl, 'Delay_Mode2/1', 'Ctrl/4', 'autorouting', 'on');
+add_line(mdl, 'VrefSplit/4', 'Ctrl/4', 'autorouting', 'on');
 add_line(mdl, 'Ts/1', 'Ctrl/5', 'autorouting', 'on');
 add_line(mdl, 'Ctrl/1', 'Duty_gate/1', 'autorouting', 'on');
 add_line(mdl, 'Delay_Enable/1', 'Duty_gate/2', 'autorouting', 'on');
 add_line(mdl, 'Duty_gate/1', 'PowerStage/1', 'autorouting', 'on');
+
+% ---- 第二级 Buck：v2 = d2 * v1（前馈，精确） --------------------
+add_line(mdl, 'VrefSplit/2', 'BuckDiv/1', 'autorouting', 'on');
+add_line(mdl, 'Delay_Vbus/1', 'BuckDen/1', 'autorouting', 'on');
+add_line(mdl, 'C_05/1', 'BuckDen/2', 'autorouting', 'on');
+add_line(mdl, 'BuckDen/1', 'BuckDiv/2', 'autorouting', 'on');
+add_line(mdl, 'BuckDiv/1', 'BuckSat/1', 'autorouting', 'on');
+add_line(mdl, 'BuckSat/1', 'BuckDuty/1', 'autorouting', 'on');
+add_line(mdl, 'VrefSplit/3', 'BuckDuty/2', 'autorouting', 'on');
+add_line(mdl, 'BuckDuty/1', 'BuckVout/1', 'autorouting', 'on');
+add_line(mdl, 'Delay_Vbus/1', 'BuckVout/2', 'autorouting', 'on');
+% 最终母线：低目标选 Buck 输出，否则选 FSBB 输出
+add_line(mdl, 'BuckVout/1', 'BuckI2/1', 'autorouting', 'on');
+add_line(mdl, 'BuckVout/1', 'BusSel/1', 'autorouting', 'on');
+add_line(mdl, 'VrefSplit/3', 'BusSel/2', 'autorouting', 'on');
+add_line(mdl, 'PowerStage/1', 'BusSel/3', 'autorouting', 'on');
 
 % BMS 模块吃当前拍采样值，不经延迟——保护判断要用最新数据
 add_line(mdl, 'PowerStage/4', 'BMSCore/1', 'autorouting', 'on');
@@ -182,7 +233,8 @@ add_line(mdl, 'PowerStage/2', 'BMSCore/2', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/3', 'BMSCore/3', 'autorouting', 'on');
 
 % 状态帧：DCDC 测量 -> 打包 -> 解析，BMS 侧记录
-add_line(mdl, 'PowerStage/1', 'CanSts/1', 'autorouting', 'on');
+% 状态帧上报的是负载端电压（低目标时是二次 Buck 输出）
+add_line(mdl, 'BusSel/1', 'CanSts/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/3', 'CanSts/2', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/6', 'CanSts/3', 'autorouting', 'on');
 add_line(mdl, 'Clock/1', 'CanSts/4', 'autorouting', 'on');
@@ -193,7 +245,10 @@ end
 add_line(mdl, 'Clock/1', 'CanRxSts/9', 'autorouting', 'on');
 
 add_line(mdl, 'PowerStage/4', 'log_SOC/1', 'autorouting', 'on');
-add_line(mdl, 'PowerStage/1', 'log_Vbus/1', 'autorouting', 'on');
+add_line(mdl, 'BusSel/1', 'log_Vbus/1', 'autorouting', 'on');
+add_line(mdl, 'PowerStage/1', 'log_V1/1', 'autorouting', 'on');
+add_line(mdl, 'BuckVout/1', 'log_V2/1', 'autorouting', 'on');
+add_line(mdl, 'BuckDuty/1', 'log_D2/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/2', 'log_Vbat/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/3', 'log_Ibat/1', 'autorouting', 'on');
 add_line(mdl, 'PowerStage/6', 'log_Duty/1', 'autorouting', 'on');
