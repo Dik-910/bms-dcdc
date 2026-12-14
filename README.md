@@ -74,8 +74,7 @@ bms-dcdc/
 │   ├── port/host/                   100 ns 开关级对象 + 虚拟 CAN（主机验证）
 │   ├── port/stm32f334/              HRTIM + ADC + bxCAN 参考实现
 │   └── test/host_main.c             协议/闭环/失效安全自测
-├── FSBB.slx                         第三方四开关开关级底座（本地保留，不分发）
-└── FSBB_fixed.slx                   修复块名后的版本
+
 ```
 
 `refs/`（参考工程）与 `bms-node/` 不随仓库分发，获取方式见 `docs/HANDOVER.md`。
@@ -297,5 +296,4 @@ CAN 接收采用 **alive 计数** 而不是“有没有收到帧”：
 - `gemesa/stm32-dc-dc`、`Anmol-G-K/bidirectional-dcdc-solar`、
   `mohammadrezwankhan/matlab-simulink-energy-lab` —— 建模与固件写法参考
 
-`FSBB.slx` 与 `FSBB_fixed.slx` 为第三方来源，仅本地保留，不随仓库分发；
-仓库内 `refs/` 同样不纳入版本库。
+
