@@ -1,0 +1,139 @@
+# -*- coding: utf-8 -*-
+"""Build docs/仿真验证报告_开关级级联.docx from simulink/out/*.png + measured numbers."""
+import os
+from docx import Document
+from docx.shared import Pt, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, 'simulink', 'out')
+DOC = os.path.join(ROOT, 'docs', '仿真验证报告_开关级级联.docx')
+
+doc = Document()
+st = doc.styles['Normal']
+st.font.name = 'Microsoft YaHei'
+st.font.size = Pt(10.5)
+st.element.rPr.rFonts.set(qn('w:eastAsia'), 'Microsoft YaHei')
+for s in ('Heading 1', 'Heading 2', 'Heading 3'):
+    doc.styles[s].font.name = 'Microsoft YaHei'
+    doc.styles[s].element.rPr.rFonts.set(qn('w:eastAsia'), 'Microsoft YaHei')
+
+def para(text, bold=False, size=10.5, align=None, space_after=6):
+    p = doc.add_paragraph()
+    r = p.add_run(text)
+    r.bold = bold
+    r.font.size = Pt(size)
+    if align:
+        p.alignment = align
+    p.paragraph_format.space_after = Pt(space_after)
+    return p
+
+def bullet(text):
+    p = doc.add_paragraph(style='List Bullet')
+    p.add_run(text).font.size = Pt(10.5)
+    return p
+
+def table(headers, rows, widths=None):
+    t = doc.add_table(rows=1, cols=len(headers))
+    t.style = 'Light Grid Accent 1'
+    for i, h in enumerate(headers):
+        c = t.rows[0].cells[i]
+        c.text = ''
+        r = c.paragraphs[0].add_run(h)
+        r.bold = True
+        r.font.size = Pt(9.5)
+    for row in rows:
+        cells = t.add_row().cells
+        for i, v in enumerate(row):
+            cells[i].text = ''
+            cells[i].paragraphs[0].add_run(str(v)).font.size = Pt(9.5)
+    return t
+
+def figure(name, caption):
+    doc.add_picture(os.path.join(OUT, name), width=Cm(16.2))
+    doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p = doc.add_paragraph()
+    r = p.add_run(caption)
+    r.font.size = Pt(9)
+    r.italic = True
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+para('bms-dcdc 仿真验证报告', bold=True, size=18, align=WD_ALIGN_PARAGRAPH.CENTER)
+para('开关级级联：FSBB（四开关 Buck-Boost）+ 二级同步 Buck', size=12,
+     align=WD_ALIGN_PARAGRAPH.CENTER, space_after=2)
+para('2026-12-14', size=9, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=14)
+
+doc.add_heading('1  为什么要做二次降压', level=1)
+para('直接用四开关变换器（FSBB）一级降到 3.3 V / 5 V 时，占空比会很小、导通时间只有几百纳秒，'
+     '对死区、驱动延迟和采样噪声非常敏感。实测（单级开关模型，输入 48 V，负载 18 Ω）：')
+table(['目标 Vref', '实测输出', '误差', '纹波 p-p', '占空比 d', '上管导通时间'],
+      [['12 V', '12.235 V', '+2.0%', '0.33 V', '0.249', '1.7 us'],
+       ['5 V', '5.018 V', '+0.4%', '0.19 V', '0.102', '600 ns'],
+       ['3.3 V', '3.643 V', '+10.4%', '0.11 V', '0.060', '400 ns']])
+para('结论：12 V 及以上单级可以接受；5 V 尚可；3.3 V 误差已达 10%，属于“能出电压但不准”的状态。'
+     '因此采用“12 V 中间母线 + 二级同步 Buck”的两级方案：第一级固定在 12 V（占空比 0.24，'
+     '落在大信号增益平缓区），第二级从 12 V 降到 5 V / 3.3 V，占空比 0.42 / 0.28，'
+     '既避开了极限占空比，也让两级的开关损耗、纹波都落在合理区间。')
+para('这与 TI《Multimode Power Stage for Wide VIN Range》(SLYT765) 多模式思路一致：'
+     '宽输入时先固定一个中间母线再二级调压；ADI RAQ149 也指出 48 V 直接降到 3.3 V 时'
+     '占空比约 7%，需靠极短导通时间（70 ns 级）实现，工程上不推荐作为通用方案。')
+
+doc.add_heading('2  修改内容', level=1)
+bullet('新增 VrefSplit（带回差 11.5 V / 12.5 V）：Vref ≥ 12.5 V 时第一级直接跟踪 Vref、二级 Buck 关闭；'
+       'Vref ≤ 11.5 V 时第一级固定在 12 V，二级 Buck 使能。')
+bullet('新增二级同步 Buck 功率级：Q5/Q6（Ron 0.1 Ω）、L2 = 22 uH、C2 = 100 uF（ESR 0.01 Ω）、'
+       '负载 3.3 Ω；门极由 GateGenBuck 产生，死区 200 ns。')
+bullet('新增 BuckCtrl：d2 = Vref/V1（前馈）+ 慢 PI 修正 − 虚拟电阻阻尼项 '
+       'Rd·(iL2 − V2/R2)/V1，Rd = 1.0 Ω；限幅 0.02–0.95，en = 0 时双管关断。'
+       '阻尼项是必须的：二级 LC 的 Q≈7，只做前馈时 3.3 kHz 谐振会把纹波放大到 0.6 V p-p。')
+bullet('第一级（Supervisor / GateGenFSBB）逻辑不变，其目标电压由 VrefSplit 在两级之间自动切换，'
+       '软件不需要外部干预。')
+para('模型文件：simulink/fsbb_cascade_sw.slx（由 build_cascade_sw.m 从 fsbb_vref_auto.slx 自动生成，'
+     '不手改基础模型）。运行 probe_casc_sw.m 可复现本报告全部波形。')
+
+doc.add_heading('3  测试结果', level=1)
+para('测试条件：48 V 输入，150 kHz，powergui 离散 1e-7，40 ms 仿真，取最后 3 ms 统计。')
+table(['Vref', 'V1 中间母线', 'V1 纹波', 'V2 输出', 'V2 纹波', 'd1', 'd2'],
+      [['60 V', '60.02 V', '46 mV', '—（Buck 关）', '—', '0.192', '0'],
+       ['24 V', '24.01 V', '34 mV', '—（Buck 关）', '—', '0.493', '0'],
+       ['12 V', '12.00 V', '33 mV', '—（Buck 关）', '—', '0.239', '0'],
+       ['5 V', '12.00 V', '87 mV', '5.00 V', '40 mV', '0.239', '0.438'],
+       ['3.3 V', '12.00 V', '58 mV', '3.30 V', '40 mV', '0.239', '0.282']])
+para('说明：Vref = 12 V 正好在回差带内（11.5–12.5 V），保持“第一级直出”，二级 Buck 不动作；'
+     'Vref ≤ 11.5 V 时第一级稳压 12 V、二级介入。5 V 与 3.3 V 的纹波都压到 40 mV p-p，'
+     '相对 5 V/3.3 V 约 0.8%–1.2%，比单级 3.3 V 的 +10% 误差好一个量级。')
+
+doc.add_heading('4  波形说明', level=1)
+para('每张图有四个子图，含义相同，只是工作点不同：')
+bullet('(a) 输出电压：蓝色 V1 是第一级（FSBB）输出/中间母线，红色 V2 是负载端（二级 Buck 输出）。'
+       '60/24/12 V 时 V2 恒为 0（二级关断），5/3.3 V 时 V1 被钉在 12 V、V2 跟随目标。')
+bullet('(b) 两级占空比：蓝 d1（FSBB）、红 d2（Buck）。d2 = 0 表示二级 Buck 关断；'
+       '5 V 时 d2≈0.44，3.3 V 时 d2≈0.28，与 V2/V1 的理论值一致。')
+bullet('(c) 电感电流：iL1 是 FSBB 电感电流（平均值 0.2–1.3 A），iL2 是二级 Buck 电感电流'
+       '（5 V/3.3 Ω = 1.5 A，3.3 V/3.3 Ω = 1.0 A），上面叠着 150 kHz 开关纹波。')
+bullet('(d) FSBB 四路门极（36–38 ms 放大）：S1/S3 是超前桥臂上下管，S2/S4 是滞后桥臂上下管，'
+       '可见互补与 200 ns 死区。')
+for v, cap in [('60V', '图 1  Vref=60 V：第一级直出 60 V，二级 Buck 关断'),
+               ('24V', '图 2  Vref=24 V：第一级 Buck 模式直出 24 V'),
+               ('12V', '图 3  Vref=12 V：第一级直出 12 V（回差带内，二级不动作）'),
+               ('5V', '图 4  Vref=5 V：第一级稳压 12 V，二级 Buck 输出 5 V'),
+               ('3.3V', '图 5  Vref=3.3 V：第一级稳压 12 V，二级 Buck 输出 3.3 V')]:
+    figure('casc_sw_%s.png' % v, cap)
+
+doc.add_heading('5  结论', level=1)
+bullet('两级方案成立：3.3 V / 5 V 由 12 V 中间母线二次降压得到，输出误差 ≤0.01 V、纹波 40 mV p-p，'
+       '不再受极限占空比影响。')
+bullet('切换逻辑在软件里自动完成（VrefSplit 回差 11.5/12.5 V），第一级控制器无需感知模式。')
+bullet('二级 Buck 必须加电感电流阻尼（Rd≈1 Ω），否则 LC 谐振在 3.3 kHz 处产生 0.6 V p-p 纹波。')
+bullet('本报告的开关级模型是五工况静态验证；负载跳变、短路保护、两级联动的大信号动态'
+       '（例如 60 V 直接切到 3.3 V）尚需在后续场景中补测。')
+
+doc.add_heading('6  复现', level=1)
+para('在 simulink 目录下运行：')
+para('matlab -batch "build_cascade_sw; probe_casc_sw"', size=9.5)
+para('输出：out/casc_sw_{60,24,12,5,3.3}V.png 与本报告第 3 节表格数据（out/casc_switches.csv）。',
+     size=9.5)
+
+doc.save(DOC)
+print('saved', DOC)

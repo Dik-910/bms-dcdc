@@ -63,12 +63,17 @@ bms-dcdc/
 │   ├── probe_vrefs.m                稳态扫描 60/42/24/12 V
 │   ├── validate_fsbb_auto.m         Buck/Boost 两点：误差、纹波、fsw、死区、iL
 │   ├── probe_boundary.m             44–52 V 模式边界扫描
+│   ├── fsbb_cascade_sw.slx          开关级级联：FSBB + 二级同步 Buck（脚本生成）
+│   ├── build_cascade_sw.m           从 fsbb_vref_auto.slx 生成级联模型
+│   ├── probe_casc_sw.m              60/24/12/5/3.3 V 五点验证 + 带标注波形
 │   ├── measure_steady.m             40 ms 稳态测量（最后 3 ms 取窗）
 │   ├── sweep_damp.m                 阻尼系数/滤波截止频率扫描
 │   ├── fcn/
 │   │   ├── VrefSplit.m              低目标拆成 12 V 中间总线 + 二次 Buck 目标
 │   │   ├── Supervisor.m             Vref → 模式 + 占空比（电压环）
-│   │   └── GateGenFSBB.m            占空比 → 四路门极（含死区）
+│   │   ├── GateGenFSBB.m            占空比 → 四路门极（含死区）
+│   │   ├── BuckCtrl.m               二级 Buck：前馈 + PI + 电感电流阻尼
+│   │   └── GateGenBuck.m            二级 Buck 互补门极（含死区）
 │   ├── csrc/
 │   │   ├── fsbb_ctrl.c/.h           同一控制律的 C 实现
 │   └── out/                         仿真波形 PNG 与 CSV
@@ -124,6 +129,18 @@ probe_boundary       % 44–52 V 模式边界
 **修改目标电压**：打开 `fsbb_vref_auto.slx`，双击 `vref` 常数块，把 `Value` 改成
 12–60 V 之间的值，点 Run。脚本会自动 `set_param` 改这个块；`probe_steps` 为跑阶梯
 会临时复制副本并把 `vref` 换成 `From Workspace`，不修改模型文件。
+
+### 3.1 开关级级联（12 V 中间母线 + 二次 Buck，3.3/5 V）
+
+```matlab
+cd simulink
+build_cascade_sw     % 从 fsbb_vref_auto.slx 生成 fsbb_cascade_sw.slx
+probe_casc_sw        % 60/24/12/5/3.3 V 五点，出 out/casc_sw_*.png + csv
+```
+
+模型里同样只有一个 `vref` 常数块：≥12.5 V 第一级直出，≤11.5 V 第一级稳压 12 V、
+二级 Buck 自动接管（回差 11.5/12.5 V），无需改任何开关。波形逐图说明见
+`docs/仿真验证报告_开关级级联.docx`。
 
 ### 4. 上板固件自测（主机）
 
@@ -326,6 +343,19 @@ Vref 阶梯 60→24→12→42→60 V：各段误差 ≤0.01%，段内纹波 14�
 模式边界扫描（`probe_boundary`，40 ms/点）：44 V BUCK、45–51 V MIX、52 V BOOST，
 误差 ≤0.06%、纹波 26–131 mV、无模式抖动。`validate_fsbb_auto` 两点：Buck 12 V 输出 11.976 V（−0.20%）、Boost 60 V 59.959 V（−0.07%），
 开关频率 149.25 kHz，死区约 400 ns。
+
+级联开关级（`fsbb_cascade_sw.slx`，48 V 输入、150 kHz、40 ms）：
+
+| Vref | V1 中间母线 | V2 负载 | V2 纹波 | d2 |
+|---|---|---|---|---|
+| 60 V | 60.02 V | —（Buck 关） | — | 0 |
+| 24 V | 24.01 V | —（Buck 关） | — | 0 |
+| 12 V | 12.00 V | —（Buck 关） | — | 0 |
+| 5 V | 12.00 V | 5.00 V | 40 mV | 0.438 |
+| 3.3 V | 12.00 V | 3.30 V | 40 mV | 0.282 |
+
+单级直出 3.3 V 时为 3.643 V（+10.4%，占空比 0.06、导通 400 ns），因此低压目标改走
+二级降压；波形与测试说明见 `docs/仿真验证报告_开关级级联.docx`。
 
 ### 协议
 
