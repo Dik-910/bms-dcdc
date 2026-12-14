@@ -24,6 +24,9 @@ typedef struct {
     double Ki;
     double KiB;       /* PI integral gain [1/(V*s)]               */
     double Kdamp;     /* inductor-current damping gain [1/A]      */
+    double fc_i;      /* iL filter corner [Hz]                    */
+    double alpha_i;   /* iL filter coefficient                    */
+    double ilf;       /* filtered inductor current [A]            */
     double Ts;       /* regulator grid [s]                       */
     double Tsw;      /* switching period [s]                     */
     double dead;     /* dead time [s]                            */

@@ -18,6 +18,9 @@ void fsbb_ctrl_init(fsbb_ctrl_t *c)
     c->Ki = 8.0;
     c->KiB = 6.0;
     c->Kdamp = 0.10;
+    c->fc_i = 40000.0;
+    c->alpha_i = 1.0 - exp(-2.0 * 3.14159265358979323846 * c->fc_i * c->Ts);
+    c->ilf = 0.0;
     c->Ts = 1e-6;
     c->Tsw = 1.0 / 150e3;
     c->dead = 200e-9;
@@ -101,14 +104,15 @@ void fsbb_ctrl_step(fsbb_ctrl_t *c, double vout, double vref, double t,
             dff = 0.5;
         }
         e = c->vr - vout;
+        c->ilf += c->alpha_i * (iL - c->ilf);
         {
-            double dtry = dff + c->Kp * e + c->integ - c->Kdamp * iL;
+            double dtry = dff + c->Kp * e + c->integ - c->Kdamp * c->ilf;
             if ((e > 0.0 && dtry < c->dmax) || (e < 0.0 && dtry > c->dmin)) {
                 c->integ += ((c->mode == 2) ? c->KiB : c->Ki) * c->Ts * e;
                 c->integ = clampd(c->integ, -0.45, 0.45);
             }
         }
-        c->d = dff + c->Kp * e + c->integ - c->Kdamp * iL;
+        c->d = dff + c->Kp * e + c->integ - c->Kdamp * c->ilf;
         if (iL > c->ilim) {
             c->d -= 0.05 * (iL - c->ilim);
             c->integ = clampd(c->integ - 0.01 * (iL - c->ilim), -0.25, 0.25);

@@ -15,9 +15,9 @@ add_block('simulink/Sources/From Workspace', [tmp '/vref'], 'Position', p0, ...
     'OutputAfterFinalValue', 'Holding final value');
 add_line(tmp, 'vref/1', 'Supervisor/2', 'autorouting', 'on');
 
-Tend = 0.100;
+Tend = 0.150;   % 30 ms per segment: the 1 kHz LC ring has decayed before the window
 set_param(tmp, 'StopTime', num2str(Tend));
-edges = [0 0.020 0.040 0.060 0.080];   % value holds from edges(k) to edges(k+1)/(end)
+edges = [0 0.030 0.060 0.090 0.120];   % value holds from edges(k) to edges(k+1)/(end)
 vrefs = [60 24 12 42 60];
 assignin('base', 'vref_ts', timeseries(vrefs, edges));
 fprintf('blocktype=%s hasWS=%d\n', get_param([tmp '/vref'],'BlockType'), get_param(tmp,'ModelWorkspace').hasVariable('vref_ts'));
@@ -30,7 +30,7 @@ il = IL.signals.values; rv = R.signals.values; mv = md.signals.values;
 fprintf(' seg  Vref   final   err%%  ripple    d   mode\n');
 for k = 1:numel(vrefs)
     if k == numel(vrefs), t1 = Tend; else, t1 = edges(k+1); end
-    t0 = max(edges(k) + 2e-3, 5e-3);     % skip start-up / step transient
+    t0 = max(t1 - 2e-3, 5e-3);          % last 2 ms of the segment = settled
     w = t >= t0 & t < t1;
     vv = v(w);
     fprintf('  %d   %3g  %7.2f  %6.2f  %6.3f  %5.3f  %d\n', k, vrefs(k), vv(end), ...

@@ -10,6 +10,15 @@ function build_fsbb_auto()
 here = fileparts(mfilename('fullpath'));
 addpath(here);
 m    = 'fsbb_vref_auto';
+dst0 = fullfile(here, [m '.slx']);
+if exist(dst0, 'file') == 2
+    % Rebuilding would throw away the hand-arranged layout; patch the chart
+    % code in place instead.  Delete the .slx if you really want a rebuild.
+    fprintf('%s exists -> patching chart code in place (layout preserved).\n', m);
+    fprintf('delete the .slx first if you want a full rebuild from FSBB.slx.\n');
+    patch_fsbb_auto();
+    return
+end
 src  = fullfile(here, '..', 'FSBB.slx');
 dst  = fullfile(here, [m '.slx']);
 

@@ -158,7 +158,7 @@ build_joint_model        % 生成 bms_dcdc_joint.slx
 
 ```matlab
 cd simulink
-build_fsbb_auto          % 复制 FSBB.slx → fsbb_vref_auto.slx，替换 PI/PWM 为代码块
+build_fsbb_auto          % 首次：从 FSBB.slx 生成；之后：只就地更新代码块（不动布局）
 probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_vref_steps.png/.csv
 validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
 ```
@@ -184,8 +184,10 @@ gcc -O2 -std=c99 -Wall -o tools/fsbb_ctrl_test.exe \
 输出是一条 Vref 阶梯曲线（60→24→12→42→60 V）和一张门极真值表，
 用来证明同一套控制律离开 Simulink 也能跑、门极没有直通。
 
-模型是**脚本生成**的，不是手工拖出来的。理由很实际：参数一改就要重画一遍是人力的浪费，  
-而且手工模型没法进版本库 diff。
+**布局保护**：`build_fsbb_auto` 只在模型不存在时从 `FSBB.slx` 生成；模型已存在时它会调用
+`patch_fsbb_auto`，只改 `Supervisor`/`GateGenFSBB` 两个 MATLAB Function 的代码，**块位置、
+注释、连线一律不动**。改完 `simulink/fcn/*.m` 后跑 `patch_fsbb_auto` 即可；只有想彻底重来
+才删掉 `fsbb_vref_auto.slx` 再跑 `build_fsbb_auto`。
 
 ---
 
@@ -284,18 +286,19 @@ cd simulink
 /d/MATLAB/bin/matlab.exe -batch "validate_fsbb_auto" # 两点稳态指标
 ```
 
-### Vref 阶梯 60→24→12→42→60 V（20 ms 一段，100 ms 总长）
+### Vref 阶梯 60→24→12→42→60 V（30 ms 一段，150 ms 总长）
 
 | 段 | Vref | 稳态 Vout | 误差 | 段内纹波 | d | 自动选到的模式 |
 |---|---|---|---|---|---|---|
-| 1 | 60 V | 59.96 V | −0.06% | 3.32 V* | 0.177 | BOOST |
-| 2 | 24 V | 23.99 V | −0.05% | 0.93 V* | 0.499 | BUCK |
-| 3 | 12 V | 12.04 V | +0.32% | 0.77 V* | 0.242 | BUCK |
-| 4 | 42 V | 42.02 V | +0.05% | 1.24 V* | 0.878 | BUCK |
-| 5 | 60 V | 60.01 V | +0.02% | 1.05 V* | 0.182 | BOOST |
+| 1 | 60 V | 60.00 V | 0.00% | 0.038 V | 0.192 | BOOST |
+| 2 | 24 V | 24.00 V | −0.01% | 0.028 V | 0.493 | BUCK |
+| 3 | 12 V | 12.00 V | +0.01% | 0.030 V | 0.239 | BUCK |
+| 4 | 42 V | 42.00 V | 0.00% | 0.014 V | 0.868 | BUCK |
+| 5 | 60 V | 60.00 V | −0.01% | 0.047 V | 0.192 | BOOST |
 
-\* 段内纹波含切换后 1 kHz 衰减振铃；只看段末 2 ms 的纯稳态峰峰值是
-**16 mV（12 V）/ 24 mV（24 V）/ 178 mV（42 V）/ 141 mV（60 V）**（`measure_steady`）。
+每段 30 ms，表里取段末 2 ms；早期用 20 ms 段时，42/60 V 的窗口里 1 kHz 振铃还没衰减完，
+看起来像 0.15–1.2 V 的"大纹波"，其实是暂态。段末纯稳态峰峰值（`measure_steady`，
+跑 40 ms 取最后 3 ms）= **27 / 38 / 38 / 51 mV**（12/24/42/60 V）。
 
 模式切换由 Vref 与 Vin(=48 V) 的电压比决定，带 3 V 回差（`Supervisor.m`），
 不需要外部告诉它"现在该升压还是降压"。
@@ -304,8 +307,8 @@ cd simulink
 
 | 工况 | d | Vout | 误差 | 纹波 | iL 峰值 |
 |---|---|---|---|---|---|
-| Buck 12 V | 0.246 | 12.085 V | +0.71% | 0.140 V | 2.3 A |
-| Boost 60 V | 0.184 | 59.931 V | −0.11% | 0.109 V | 9.5 A |
+| Buck 12 V | 0.239 | 11.976 V | −0.20% | 0.084 V | 2.3 A |
+| Boost 60 V | 0.193 | 59.959 V | −0.07% | 0.074 V | 9.6 A |
 
 门极日志反推 fsw 149–152 kHz、死区 400 ns（量化到 0.1 us 采样，物理设定 200 ns）。
 
@@ -317,10 +320,11 @@ cd simulink
 电流加一条**有源阻尼**项：
 
 ```
-d = d_ff + Kp*e + integ - Kdamp*iL        Kdamp = 0.10 /A
+d = d_ff + Kp*e + integ - Kdamp*ilf       ilf = 40 kHz 低通后的 iL, Kdamp = 0.10 /A
 ```
 
 等效于在输出 LC 上串了一个 `R = Kdamp*Vin ≈ 4.8 Ω` 的虚拟电阻，把 Q 从 40 压到个位数；
+`ilf` 先滤掉 150 kHz 的开关纹波再进阻尼项（否则占空比里会混进开关频率的抖动，42/60 V 更明显）；
 积分器仍负责消掉 DC 误差（限幅 ±0.45）。实测同一工况下稳态峰峰值从 1.5 V 降到 24 mV。
 代价是 `iL` 的直流分量会占用一点占空比，需要积分器补回来，所以积分限幅不能太小。
 

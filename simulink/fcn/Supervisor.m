@@ -25,15 +25,19 @@ Ts   = 1e-6;        % regulator grid
 slew = 20e6;        % soft-start ramp [V/s]
 dmin = 0.02; dmax = 0.98;
 ilim = 8;          % peak inductor current limit [A]
+fc_i = 40000;      % iL low-pass corner [Hz]: rejects 150 kHz switching ripple
+                   %   from the damping term (a hardware peak-current loop sees
+                   %   the midpoint value, not the instantaneous ripple)
+alpha_i = 1 - exp(-2 * pi * fc_i * Ts);
 
-persistent tnext integ pmode dhold vr
+persistent tnext integ pmode dhold vr ilf
 if isempty(tnext)
-    tnext = 0; integ = 0; pmode = 0; dhold = 0; vr = 0;
+    tnext = 0; integ = 0; pmode = 0; dhold = 0; vr = 0; ilf = 0;
 end
 
 mode = 0; d = dhold;
 if vref <= 1
-    integ = 0; pmode = 0; dhold = 0; d = 0; vr = 0;
+    integ = 0; pmode = 0; dhold = 0; d = 0; vr = 0; ilf = 0;
     tnext = ceil(t/Ts) * Ts;
     return
 end
@@ -87,13 +91,14 @@ else
     KiNow = Ki;
 end
 e = vr - vout;
-d = dff + Kp * e + integ - Kdamp * iL;   % -Kdamp*iL: active damping
+ilf = ilf + alpha_i * (iL - ilf);        % filtered iL for damping
+d = dff + Kp * e + integ - Kdamp * ilf;  % -Kdamp*ilf: active damping
 % conditional integration (no wind-up while the duty is saturated)
 if (e > 0 && d < dmax) || (e < 0 && d > dmin)
     integ = integ + KiNow * Ts * e;
     integ = max(-0.45, min(0.45, integ));
 end
-d = dff + Kp * e + integ - Kdamp * iL;
+d = dff + Kp * e + integ - Kdamp * ilf;
 
 % peak-current limit: bleed the duty off while the inductor runs hot
 if iL > ilim
