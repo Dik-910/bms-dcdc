@@ -25,6 +25,7 @@ close(gcf);
 vpost = v2(t >= 0.03);
 dip = min(vpost);
 rec = find(abs(vpost - 3.3) > 0.033, 1, 'last');
+fprintf('[probe_load2] iL2 peak %.2f A\n', max(i2));
 fprintf('[probe_load2] V1 min during step %.3f V (sag %.0f mV)\n', min(v1(i1)), (12-min(v1(i1)))*1e3);
 fprintf('[probe_load2] before %.3f V, dip %.3f V (-%.0f mV), settle %.2f ms\n', ...
     mean(v2(t > 0.02 & t < 0.0299)), dip, (3.3 - dip)*1e3, ...

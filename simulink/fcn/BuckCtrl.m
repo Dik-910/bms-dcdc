@@ -1,4 +1,4 @@
-function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2) %#codegen
+function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2, iout) %#codegen
 %BuckCtrl  Second-stage synchronous buck regulator (12 V -> 5/3.3 V).
 %
 %   Runs only when en = 1 (Vref <= 11.5 V, see VrefSplit); otherwise d2 = 0
@@ -15,23 +15,29 @@ function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2) %#codegen
 %   en   : 1 = cascade active
 %   t    : simulation time [s]
 %   iL2  : buck inductor current [A]
+%   iout : load current [A] from the 10 mOhm shunt + INA240 (gain 100 here);
+%          fed forward so a load step moves the duty immediately, before the
+%          PI has time to react.
 
 Ts   = 1e-6;      % regulator grid
 Kp   = 0.10;      % PI trim: faster load transient
 Ki   = 600;
 Rd   = 1.0;       % virtual resistance [ohm] for LC damping
 R2   = 3.3;       % load at the schematic [ohm]
+Rsum = 0.15;      % load-path conduction drop (2 FETs + L + shunt) [ohm]
+fc_i = 20000;     % shunt/INA240 filter corner [Hz]
 dmin = 0.02; dmax = 0.95;
 
-persistent tnext integ dhold over
+persistent tnext integ dhold over ioutf
+alpha = 1 - exp(-2*pi*fc_i*Ts);
 if isempty(tnext)
-    tnext = 0; integ = 0; dhold = 0;
+    tnext = 0; integ = 0; dhold = 0; ioutf = 0; over = false;
 end
 
 d2 = dhold; mode2 = 0;
 
 if en < 0.5
-    integ = 0; dhold = 0; d2 = 0; mode2 = 0;
+    integ = 0; dhold = 0; d2 = 0; mode2 = 0; ioutf = 0;
     tnext = t;
     return
 end
@@ -68,13 +74,14 @@ if over
 end
 
 v1s = max(v1, 0.5);
-dff = min(max(v2r / v1s, dmin), dmax);
+ioutf = ioutf + alpha * (iout - ioutf);   % 20 kHz sensor/INA240 filter
+dff = min(max((v2r + ioutf * Rsum) / v1s, dmin), dmax);   % load feed-forward
 err = v2r - v2;
 
 integ = integ + Ki * err * Ts;
 integ = min(max(integ, -0.45), 0.45);
 
-damp = Rd * (iL2 - v2 / R2) / v1s;      % virtual resistance, in duty units
+damp = Rd * (iL2 - ioutf) / v1s;         % virtual resistance, in duty units
 
 d = dff + integ - damp;
 d2 = min(max(d, dmin), dmax);

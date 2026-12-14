@@ -76,7 +76,13 @@ add_line(m, 'L2/RConn1', 'VM2/LConn1', 'autorouting', 'on');
 add_line(m, 'L2/RConn1', 'Rload/LConn1', 'autorouting', 'on');
 add_line(m, 'Q6/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
 add_line(m, 'C2/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
-add_line(m, 'Rload/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
+add_block('powerlib/Elements/Series RLC Branch', [m '/Rshunt'], 'Position', [1280 700 1300 740]);
+set_param([m '/Rshunt'], 'BranchType', 'R', 'Resistance', '0.01');
+add_block('powerlib/Measurements/Voltage Measurement', [m '/VM_shunt'], 'Position', [1320 700 1340 740]);
+add_line(m, 'Rload/RConn1', 'Rshunt/LConn1', 'autorouting', 'on');
+add_line(m, 'Rshunt/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
+add_line(m, 'Rshunt/LConn1', 'VM_shunt/LConn1', 'autorouting', 'on');
+add_line(m, 'Rshunt/RConn1', 'VM_shunt/LConn2', 'autorouting', 'on');
 add_line(m, 'VM2/LConn2', 'Voltage Measurement/LConn2', 'autorouting', 'on');
 
 if strcmp(mode, 'load')
@@ -90,7 +96,7 @@ if strcmp(mode, 'load')
         'Time', '0.03', 'Before', '0', 'After', '1', 'Position', [1200 860 1240 890]);
     add_line(m, 'L2/RConn1', 'Rload2/LConn1', 'autorouting', 'on');
     add_line(m, 'Rload2/RConn1', 'LoadSW/LConn1', 'autorouting', 'on');
-    add_line(m, 'LoadSW/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
+    add_line(m, 'LoadSW/RConn1', 'Rshunt/LConn1', 'autorouting', 'on');
     add_line(m, 'LoadStep/1', 'LoadSW/1', 'autorouting', 'on');
 end
 
@@ -171,6 +177,10 @@ add_line(m, 'CM2/1', 'G_IL2/1', 'autorouting', 'on');
 add_block('simulink/Signal Routing/From', [m '/F_IL2'], 'GotoTag', 'IL2', ...
     'Position', [700 520 730 540]);
 add_line(m, 'F_IL2/1', 'BuckCtrl/6', 'autorouting', 'on');
+add_block('simulink/Math Operations/Gain', [m '/G_IOUT'], 'Gain', '100', ...
+    'Position', [1360 790 1390 830]);
+add_line(m, 'VM_shunt/1', 'G_IOUT/1', 'autorouting', 'on');
+add_line(m, 'G_IOUT/1', 'BuckCtrl/7', 'autorouting', 'on');
 
 decorate(m);
 save_system(m);

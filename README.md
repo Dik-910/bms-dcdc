@@ -154,9 +154,9 @@ probe_casc_sw        % 60/24/12/5/3.3 V 五点，出 out/casc_sw_*.png + csv
 补充实验（出图在 `simulink/out/`）：
 
 ```matlab
-probe_ocp        % 短路 0.33 Ω：iL2 峰值 3.36 A（保护 3.0 A），V2 跌到 0.90 V
-probe_load2      % 负载 1 A→2 A：V2 跌落 407 mV，1.3 ms 恢复
-probe_bigstep    % 60 V→3.3 V 大信号：V1 瞬时最低 4.54 V，V2 峰值 3.45 V
+probe_ocp        % 短路 0.33 Ω：iL2 峰值 3.59 A（保护 3.0 A），V2 跌到 0.92 V
+probe_load2      % 负载 1 A→2 A：V2 跌落 71 mV，0.76 ms 恢复（电流前馈）
+probe_bigstep    % 60 V→3.3 V 大信号：V1 瞬时最低 4.53 V，V2 峰值 3.48 V
 ```
 
 两个开关级模型的分工：
