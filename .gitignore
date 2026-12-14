@@ -42,3 +42,6 @@ desktop.ini
 # ---- Python 缓存 ----
 __pycache__/
 *.pyc
+
+# ---- 固件构建产物 ----
+/firmware/build/

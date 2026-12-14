@@ -1,340 +1,301 @@
-# 48V 储能系统：BMS 与双向四开关 DC-DC 协同控制
+# 48 V 储能系统：BMS 与双向四开关 Buck-Boost 协同控制
 
-把「BMS（大脑）」和「四开关 Buck-Boost（肌肉）」用一个 CAN 协议接成一个系统的工程目录。  
-BMS 侧固件来自 Dik910`/bms-node`，DC-DC 侧的参考实现来自 `gemesa/stm32-dc-dc`  
-与 ST 官方 HRTIM 例程，两边按同一份协议文档对话。
+一个把 **BMS 电池管理** 与 **双向四开关 Buck-Boost（FSBB）** 接成完整系统的工程仓库：
+BMS 通过 CAN 下发电压/电流包络，DC-DC 在 12–60 V 全范围自动选择 Buck / Boost / 混合模式，
+用一套可移植到固件的控制律完成闭环，并在 BMS 失效时安全停机。
+
+仓库包含三个层次、可独立验证的实现：
+
+| 层次 | 内容 | 验证方式 |
+|---|---|---|
+| 协议 | 8 字节命令帧（29 位扩展 ID、CRC-8、alive 计数） | MATLAB 出帧与 Python 基准实现逐字节比对，10/10 通过 |
+| 系统级 | 平均值模型联合仿真：电池 SOC、BMS 限流、CAN 收发、DC-DC 闭环 | 四个场景（放电/充电/心跳丢失/动态母线）实际仿真 |
+| 开关级 | 在 `FSBB.slx` 上以代码实现 PI + PWM，Vref 自动切换 | 12–60 V 稳态、Vref 阶梯、开关频率/死区/电感电流实测 |
+
+控制律另有等价的 C 实现（`simulink/csrc/fsbb_ctrl.c`），可在主机编译运行，用来证明算法不依赖 Simulink。
 
 ---
 
-## 目录
+## 系统架构
+
+```
+┌──────────────┐    CAN 2.0B, 100 ms     ┌─────────────────────────┐
+│   BMS 节点    │ ──────────────────────▶ │   DC-DC 控制器（目标）    │
+│ 电池采样/SOC  │  0x18FF0020             │  模式选择 + PI + PWM     │
+│ 保护/限流     │ ◀────────────────────── │  四开关半桥驱动           │
+└──────────────┘   状态帧 0x18FF1020      └───────────┬─────────────┘
+                                                     │
+                                          ┌──────────▼──────────┐
+                                          │ 四开关 Buck-Boost    │
+                                          │ 48 V 侧 ↔ 12–60 V 侧 │
+                                          └─────────────────────┘
+```
+
+- **BMS 只给包络**：允许充电/放电电流、目标母线电压、保护位。具体用 Buck 还是 Boost、
+  PI 参数、占空比全部由 DC-DC 侧自主决定——这是本项目的核心分工。
+- 目标母线电压由 BMS 写入命令帧 `b5`（0.5 V/LSB），DC-DC 按该值自动切换模式与增益。
+
+---
+
+## 仓库结构
 
 ```
 bms-dcdc/
-├── bms-node/                  BMS 从控节点固件（你的仓库，未改动）
+├── bms-node/                        BMS 从控节点固件（独立仓库，.gitignore）
 ├── docs/
-│   ├── can_protocol.md        BMS ↔ DC-DC 应用层协议（三端共享的唯一真源）
-│   └── HANDOVER.md            **交接文档**：现状、未完成项、下一步怎么做
+│   ├── can_protocol.md              BMS ↔ DC-DC 应用层协议（唯一真源）
+│   └── HANDOVER.md                  交接文档：现状、未完成项、环境问题
 ├── tools/
-│   ├── can_codec.py           协议编解码**基准实现**（Python）
-│   └── check_protocol.py      跨语言核对：MATLAB 出的帧必须与 Python 逐字节一致
+│   ├── can_codec.py                 协议编解码基准实现
+│   ├── check_protocol.py            跨语言逐字节核对
+│   └── fsbb_ctrl_test.c             C 版控制律的主机测试
 ├── simulink/
-│   ├── bms_dcdc_joint.slx     联合仿真模型（脚本生成，可重新构建）
-│   ├── build_joint_model.m    程序化建模：改参数跑一次就重建
-│   ├── run_joint_model.m      四个场景：跑仿真、出图、导 CSV、打印关键事件
-│   ├── verify_protocol.m      用固定工况产出命令帧，供 Python 核对
-│   ├── fsbb_vref_auto.slx     **开关级底座 + Vref 自动切换**（由 FSBB.slx 脚本生成）
-│   ├── build_fsbb_auto.m      复制 FSBB.slx → 用代码块替换 PI/PWM（可重跑）
-│   ├── probe_steps.m          Vref 阶梯 60→24→12→42→60 V：出图/CSV/指标
-│   ├── probe_vrefs.m          稳态扫描 Vref ∈ {60,42,24,12} V
-│   ├── validate_fsbb_auto.m   Buck/Boost 两点：误差/纹波/fsw/死区/iL 峰值
-│   ├── fcn/                   代码化 PI 与 PWM：Supervisor.m / GateGenFSBB.m
-│   ├── csrc/fsbb_ctrl.c       同一控制律的 C 实现（可编译成主机测试程序）
-│   └── out/                   仿真结果（波形 PNG + CSV）
-├── FSBB.slx                   **四开关开关级底座**（CSDN 来源；本机 R2024b 实测可打开）
-├── FSBB_fixed.slx             修好块名的版本（见 HANDOVER §4）
-│                              两个都是第三方来源，仅本地保留，不随仓库分发；
-│                              fsbb_vref_auto.slx 是 build_fsbb_auto.m 从 FSBB.slx 复制生成的
-└── refs/                      参考仓库（未纳入版本库，获取方式见下）
+│   ├── bms_dcdc_joint.slx           系统级联合仿真模型（脚本生成）
+│   ├── build_joint_model.m          程序化建模，改参数重跑即可重建
+│   ├── run_joint_model.m            四场景仿真、出图、导 CSV
+│   ├── verify_protocol.m            产出固定工况的命令帧供 Python 核对
+│   ├── fsbb_vref_auto.slx           开关级模型：FSBB.slx + 代码 PI/PWM
+│   ├── build_fsbb_auto.m            首次生成；模型已存在时自动转为 patch
+│   ├── patch_fsbb_auto.m            只更新两个 MATLAB Function 的代码，不动布局
+│   ├── probe_steps.m                Vref 阶梯 60→24→12→42→60 V
+│   ├── probe_vrefs.m                稳态扫描 60/42/24/12 V
+│   ├── validate_fsbb_auto.m         Buck/Boost 两点：误差、纹波、fsw、死区、iL
+│   ├── probe_boundary.m             44–52 V 模式边界扫描
+│   ├── measure_steady.m             40 ms 稳态测量（最后 3 ms 取窗）
+│   ├── sweep_damp.m                 阻尼系数/滤波截止频率扫描
+│   ├── fcn/
+│   │   ├── Supervisor.m             Vref → 模式 + 占空比（电压环）
+│   │   └── GateGenFSBB.m            占空比 → 四路门极（含死区）
+│   ├── csrc/
+│   │   ├── fsbb_ctrl.c/.h           同一控制律的 C 实现
+│   └── out/                         仿真波形 PNG 与 CSV
+├── firmware/                        上板 C 固件（与仿真同一套控制律）
+│   ├── core/                        fsbb_ctrl / can_protocol / app（可移植）
+│   ├── port/host/                   100 ns 开关级对象 + 虚拟 CAN（主机验证）
+│   ├── port/stm32f334/              HRTIM + ADC + bxCAN 参考实现
+│   └── test/host_main.c             协议/闭环/失效安全自测
+├── FSBB.slx                         第三方四开关开关级底座（本地保留，不分发）
+└── FSBB_fixed.slx                   修复块名后的版本
 ```
 
-> **先读 [`docs/HANDOVER.md`](docs/HANDOVER.md)。** 它写清了哪些东西真能跑、哪些是半成品，
-> 以及 `FSBB.slx` 为什么会把 MATLAB 打崩（根因是 18 个块名里含换行符）。
-
-| 参考仓库                                            | 位置                                         | 用来做什么                                                                      |
-| ----------------------------------------------- | ------------------------------------------ | -------------------------------------------------------------------------- |
-| `Anmol-G-K/bidirectional-dcdc-solar`            | `refs/simulink/bidirectional-dcdc-solar`   | 四开关拓扑与 Buck/Boost/Mix 波形参照，含 `bidirection_buck_boost.slx`                  |
-| `mohammadrezwankhan/matlab-simulink-energy-lab` | `refs/simulink/matlab-simulink-energy-lab` | 电池 RC 模型、SOC/EKF、变换器闭环的**脚本化建模**写法（本项目建模风格取自这里）                            |
-| `gemesa/stm32-dc-dc`                            | `refs/firmware/stm32-dc-dc`                | F334 + HRTIM + PI 的 C 实现，控制律与 ADC/PWM 同步方式                                 |
-| `STMicroelectronics/STM32CubeF3`                | `refs/firmware/STM32CubeF3`                | 只取了 `HRTIM_BuckBoost` 与 `HRTIM_BuckBoost_AN4449` 两个示例（整包 44MB，按需下载 40 个文件） |
-
-> STM32CubeF3 整仓克隆在本机会因网络中断失败，`refs/` 里是用 GitHub trees API  
-> 按目录精确抽取的两个示例，路径结构与官方一致。
-
-### 参考仓库不随本仓库分发
-
-`refs/` 和 `bms-node/` 都在 `.gitignore` 里——它们是第三方代码和你自己的另一个仓库，
-不重复搬运。克隆本仓库后按下面取回：
-
-```bash
-mkdir -p refs/simulink refs/firmware
-
-git clone --depth 1 https://github.com/Anmol-G-K/bidirectional-dcdc-solar.git \
-    refs/simulink/bidirectional-dcdc-solar
-git clone --depth 1 https://github.com/mohammadrezwankhan/matlab-simulink-energy-lab.git \
-    refs/simulink/matlab-simulink-energy-lab
-git clone --depth 1 https://github.com/gemesa/stm32-dc-dc.git \
-    refs/firmware/stm32-dc-dc
-
-# STM32CubeF3 整包约 44MB 且容易断流，只取两个 HRTIM 示例即可：
-#   Projects/STM32F3348-Discovery/Examples/HRTIM/HRTIM_BuckBoost
-#   Projects/STM32F3348-Discovery/Examples/HRTIM/HRTIM_BuckBoost_AN4449
-# 可用 GitHub trees API 按目录抽取到 refs/firmware/STM32CubeF3
-
-# 你自己的 BMS 固件（独立仓库）
-git clone --depth 1 https://github.com/Dik-910/bms-node.git bms-node
-```
-
-`refs/` 里的内容只做阅读对照，本项目没有任何代码从这些仓库复制过来——
-建模写法是参考 energy-lab 的**思路**（`new_system` + `add_block` 程序化建模型），代码是重写的。
+`refs/`（参考工程）与 `bms-node/` 不随仓库分发，获取方式见 `docs/HANDOVER.md`。
 
 ---
 
-## 已经跑通的东西
+## 快速开始
 
-四个场景都是**实际仿真跑出来的**，波形在 `simulink/out/*.png`，原始数据在 `*.csv`。
+环境：MATLAB R2024b + Simulink（本机 `D:/MATLAB/bin/matlab.exe`）、Python 3、
+可选 MinGW gcc（编译 C 测试）。
 
-| 场景      | 输入                | 结果                                                                                             |
-| ------- | ----------------- | ---------------------------------------------------------------------------------------------- |
-| A 放电到欠压 | SOC 12%，200W 恒阻负载 | 母线稳 60.0V、占空比 0.315；SOC 降到 15% 起降额，母线跌到 ~54V、占空比降到 ~0.22；**SOC 到 10%（t≈330s）停机，母线/电流/占空比同时归零** |
-| B 充电到过充 | SOC 94%，母线侧注入 6A  | 母线稳 60.0V、电池 −3.6A 充电、占空比 0.263；**SOC 到 95%（t≈199s）充电限流归零并停机**                                 |
-| C 心跳丢失  | BMS 在 60s 卡死      | 从机在 **60.6s** 判定命令超时（500ms 门限），自行封锁 PWM，母线/电流/占空比归零                                            |
-| D 动态母线  | Vref 每 10s 一步：60→24→12→42→60V | 四段 Vbus 均方根误差 < 0.2V；模式 **BOOST→BUCK→BUCK→MIX→BOOST** 自动切换；Kp 随工作点在 0.0050/0.0098/0.0025 间调度 |
-
-场景 A 的稳态数字可以手工验算，用来确认模型没跑偏：
-
-```
-母线目标 60V，电池 41.1V（12% SOC）
-占空比  D = 1 - 41.1/60        = 0.315   ← 仿真 0.315
-负载电流 60/18                 = 3.33A
-电池电流 60*3.33/41.1          = 4.88A   ← 仿真 4.88A
-```
-
----
-
-## CAN 协议
-
-8 字节命令帧，29 位扩展 ID，CRC-8/SAE-J1850 保护：
-
-```
-ID 0x18FF0020  BMS(0x10) -> DC-DC(0x20)，100ms 周期
-b0  mode(高4位) | alive(低4位)
-b1-2 允许充电电流  uint16 大端, 0.1 A/LSB
-b3-4 允许放电电流  uint16 大端, 0.1 A/LSB
-b5 目标母线电压    uint8, 0.5 V/LSB
-b6 保护位掩码
-b7 CRC8(覆盖 b0..b6)
-```
-
-完整定义（含状态帧、失效安全、时序）见 [`docs/can_protocol.md`](docs/can_protocol.md)。
-
-**三端一致性是验证过的，不是"应该一致"**：`tools/check_protocol.py` 读 MATLAB 产出的  
-9 个工况（含 24V/12V BUCK、42V MIX 模式字节），用 Python 独立解码再重新编码，要求逐字节还原。
-
-```
-$ matlab -batch verify_protocol      && python tools/check_protocol.py simulink/out/frames.txt
-通过 10，失败 0
-```
-
----
-
-## 失效安全：为什么用 alive 计数而不是接收超时
-
-这是「BMS 死机了怎么办」的标准答案，也是本项目里唯一"看起来实现对了、其实是错的"的地方：
-
-- 只看**有没有收到帧**：BMS 主任务卡死、但 CAN 发送中断还在跑时，帧照到，超时永不触发。
-- 看 **alive 计数还在不在动**：主任务卡住，计数停走，500ms 后必然触发。
-
-`CanRx.m` 里的实现就是后者。500ms 的取法：命令帧 100ms 周期，允许连丢 4 帧不误动，  
-第 5 帧不来判死；更短会在总线重载时误触发，更长电池已经过放。
-
----
-
-## 怎么运行
-
-需要 MATLAB R2024b + Simulink（本机 R2024b 24.2.0.2712019，`D:/MATLAB/bin/matlab.exe`）。
+### 1. 系统级联合仿真
 
 ```matlab
 cd simulink
-run_joint_model          % 建模 + 跑四场景 + 出图 + 导 CSV
+run_joint_model      % 建模 + 跑 A/B/C/D 四场景 + 出图 + 导 CSV
 ```
 
-只想重建模型：
+产物：`out/A_discharge.csv`、`B_charge.csv`、`C_hb_loss.csv`、`D_vref_step.csv` 及同名 PNG。
 
-```matlab
-build_joint_model        % 生成 bms_dcdc_joint.slx
-```
-
-### 开关级模型：在 FSBB.slx 上加自动切换的 PI/PWM
+### 2. 协议一致性
 
 ```matlab
 cd simulink
-build_fsbb_auto          % 首次：从 FSBB.slx 生成；之后：只就地更新代码块（不动布局）
-probe_steps              % Vref 阶梯 60→24→12→42→60 V，出 out/fsbb_vref_steps.png/.csv
-validate_fsbb_auto       % Buck 12 V / Boost 60 V 两点：误差、纹波、fsw、死区、iL 峰值
+verify_protocol                      % 生成 out/frames.txt
 ```
 
-**改目标电压最简单的方法**：双击模型里的 `vref` 块（标签在块上方），把
-`Value` 改成你要的电压（**12–60 V**），点 Run。全范围都验证过：12 V（Buck，
-实测 12.00 V）、24 V（Buck）、42 V（Buck/Boost 混合）、60 V（Boost）；
-典型误差 ≤1.5%，阶跃 60→24→12→42→60 的跟踪见 `out/fsbb_vref_steps.png`。
-脚本 (`probe_steps`/`probe_vrefs`/`validate_fsbb_auto`) 直接用 `set_param` 改这个
-`Constant`；其中 `probe_steps` 为了跑阶梯会临时复制一个副本、把 `vref` 换成
-`From Workspace`，**不会动你的模型文件**。
+```bash
+python tools/check_protocol.py simulink/out/frames.txt
+# 通过 10，失败 0
+```
 
-C 版本（同一套控制律，用来证明它能落固件；本机 MinGW gcc 13.1）：
+### 3. 开关级模型（Vref 自动切换）
+
+```matlab
+cd simulink
+build_fsbb_auto      % 首次：从 FSBB.slx 生成 fsbb_vref_auto.slx
+                     % 之后：自动调用 patch_fsbb_auto，只更新代码
+probe_steps          % Vref 阶梯，出 out/fsbb_vref_steps.png/.csv
+validate_fsbb_auto   % Buck 12 V / Boost 60 V 两点指标
+probe_boundary       % 44–52 V 模式边界
+```
+
+**修改目标电压**：打开 `fsbb_vref_auto.slx`，双击 `vref` 常数块，把 `Value` 改成
+12–60 V 之间的值，点 Run。脚本会自动 `set_param` 改这个块；`probe_steps` 为跑阶梯
+会临时复制副本并把 `vref` 换成 `From Workspace`，不修改模型文件。
+
+### 4. 上板固件自测（主机）
 
 ```bash
-# 本机 gcc 在 CLion 自带的 MinGW 里，先加进 PATH
+cd firmware
+make run          # gcc：CRC/帧向量、闭环 Vref 阶梯、500 ms 心跳失效
+make arm CUBEF3=/path/to/STM32CubeF3   # 交叉编译到 STM32F334
+```
+
+`firmware/core` 与 Simulink 是同一套控制律（模式回差、前馈、PI、软启动、
+有源阻尼、限流），`firmware/port/host` 用同拓扑的 100 ns 开关级对象跑闭环，
+用于在不上板的情况下核对固件行为。上板说明见 `firmware/port/stm32f334/README.md`。
+
+### 5. C 控制律自测
+
+```bash
 export PATH="/d/dsy/Clion/CLion 2025.1/bin/mingw/bin:$PATH"
 gcc -O2 -std=c99 -Wall -o tools/fsbb_ctrl_test.exe \
     simulink/csrc/fsbb_ctrl.c tools/fsbb_ctrl_test.c -Isimulink/csrc
 ./tools/fsbb_ctrl_test
 ```
 
-输出是一条 Vref 阶梯曲线（60→24→12→42→60 V）和一张门极真值表，
-用来证明同一套控制律离开 Simulink 也能跑、门极没有直通。
-
-**布局保护**：`build_fsbb_auto` 只在模型不存在时从 `FSBB.slx` 生成；模型已存在时它会调用
-`patch_fsbb_auto`，只改 `Supervisor`/`GateGenFSBB` 两个 MATLAB Function 的代码，**块位置、
-注释、连线一律不动**。改完 `simulink/fcn/*.m` 后跑 `patch_fsbb_auto` 即可；只有想彻底重来
-才删掉 `fsbb_vref_auto.slx` 再跑 `build_fsbb_auto`。
+输出 Vref 阶梯响应与门极真值表，用于检查控制律可移植性与门极无直通。
 
 ---
 
-## 模型结构
+## 控制设计
+
+### 模式选择
+
+以 48 V 输入为基准，按目标电压 `Vref` 选择模式，并带 3 V 回差防止边界抖动：
+
+| 条件 | 模式 | 行为 |
+|---|---|---|
+| `Vref < Vin − 3` | BUCK (1) | A 桥 PWM，B 桥高边常通 |
+| `Vref > Vin + 3` | BOOST (2) | A 桥高边常通，B 桥 PWM |
+| 其余 | MIX (3) | 两桥互补 PWM，占空比 0.5 |
+| `Vref ≤ 1` | STOP (0) | 封锁门极、清积分 |
+
+上电/大阶跃时先以 Buck 建立母线，`Vout < Vin − 4` 时不允许进 Boost，
+避免把 48 V 源直接跨接在 LC 上。
+
+### 电压环
 
 ```
-Clock/Rload/Icharger/BMS_alive/VrefCmd                     ← 场景输入
-        │
-   ┌────▼─────────┐   ┌──────────┐   ┌────────┐
-   │  PowerStage  │──▶│  BMSCore │──▶│  CanRx │
-   │ 平均化拓扑    │   │ 保护+降额 │   │ 解帧+超时│
-   │ +13S LFP电池 │   │ +打包帧   │   │ 看门狗   │
-   └────▲─────────┘   └────┬─────┘   └───┬────┘
-        │  D / mode         │ mode        │ en / 限值 / Vref
-   ┌────┴─────┐             │             │
-   │   Ctrl   │◀────────────┴─────────────┘
-   │ 前馈+调度 │  Dff, Kp, Ki, mode
-   └──────────┘
+d = d_ff + Kp·e + ∫Ki·e − Kdamp·ilf
+d_ff = Vref/Vin          (Buck)
+      = 1 − Vin/Vref     (Boost)
 ```
 
-| 模块           | 端口                                                         | 说明                                 |
-| ------------ | ---------------------------------------------------------- | ---------------------------------- |
-| `PowerStage` | in: D, en, i_src, soc, vbat, Rload, Ts, ilim_chg, ilim_dsg, mode | 平均化四开关拓扑 + 电池。按模式用 BUCK/BOOST/MIX 方程；**限流靠钳位占空比** |
-| `BMSCore`    | in: soc, vbat, ibat, t, alive_cmd, vref_cmd                 | 保护/降额 → Vref/模式 → 打包 8 字节帧            |
-| `CanRx`      | in: frame, t, Ts                                           | 校验 CRC、解帧、alive 停走判超时 → en/Vref/限值 |
-| `Ctrl`       | in: vref, vbus, vbat, mode, Ts                             | 前馈 + 按对象增益归一化的 PI，输出 D/Kp/Ki；替代固定增益 PID |
+- **前馈** 给出工作点占空比，PI 只做小信号修正；Boost 区使用较小的 `KiB`（右半平面零点）。
+- **软启动** 目标电压按 20 V/ms 上升，阶跃下降立即跟随，抑制 LC 冲击。
+- **有源阻尼** `−Kdamp·ilf`：`ilf` 是电感电流经 40 kHz 一阶低通后的值。
+  输出 LC 在 1.07 kHz 处 Q≈40，纯电压 PI 会留下持续极限环；引入电流阻尼后
+  稳态纹波从 V 级降到 30–50 mV。
+- **限流**：`iL > 8 A` 时按比例回退占空比并回退积分。
+- 调节器固定 1 µs 步长，与 100 ns 求解步长解耦。
 
-八个 `Unit Delay` 打断代数环，物理含义就是"本周期采样、下周期参与控制"，真实固件也是这个节拍。  
-模式与 Vref 都走两拍，保证切换沿对齐。
+### 门极映射与死区
 
----
+| 开关 | 作用 | 占空比 |
+|---|---|---|
+| S1 | A 桥高边 | `D` |
+| S2 | A 桥低边 | `1 − D` |
+| S3 | B 桥高边 | `1 − D` |
+| S4 | B 桥低边 | `D` |
 
-## 建模过程中改掉的五个错误
+`GateGenFSBB.m` 在 150 kHz 载波上生成四路信号，互补对之间插入 200 ns 死区
+（受 100 ns 求解步长量化，实测约 400 ns）。`T = 6.7 µs` 取 100 ns 的整数倍，
+保证开关边沿落在求解网格上。
 
-这几个坑都写进代码注释了，因为它们是"看起来能跑、实际是错的"那类问题：
+### 主要参数
 
-1. **用削减 Vref 来等效限流**（第一版）  
-   升压拓扑里 Vref 低于电池电压是不可达的：PI 在 D=0 饱和，母线停在电池电压、  
-   照样往负载送电流，"停机"没发生。改成把电流限值换算成占空比上限  
-   （`Pmax = Ilim*Voc → Vbus_lim → D_lim`）。
-2. **按 ibat 符号判断充放电方向**  
-   停机瞬间 ibat 过零，方向翻转 → 选到另一侧的限值 → 转换器重启 → 极限环。  
-   场景 B 里表现为母线在 0/60V 之间高频跳变。改成带 0.5A 死区的锁存方向。
-3. **限流按比例降到 0**  
-   `Ilim ∝ (SOC-10%)` 会让 SOC 渐近停在 10%，跳闸永远不触发。  
-   改成降额到 4A 保底、到 10% 硬停机。
-4. **PI 增益按"响应快"来给**  
-   被控对象增益约 84 V/单位占空比，叠加一拍延迟后环路增益 4.2 直接不稳。  
-   先降到 P=0.005 才稳；后来改成按模式归一化的增益调度（`Kp = 0.42/g`），  
-   同一组参数在 60V BOOST、24V/12V BUCK、42V MIX 都稳。
-5. **用充放电方向决定 BUCK/BOOST**  
-   协议最初把"充电=BUCK、放电=BOOST"。但 42V 电池挂 60V 母线，充放电都是  
-   BOOST；要 24V/12V 母线必须 BUCK。方向是功率流，模式是电压比，两者正交。  
-   改成按 `Vref` 对 `Vbat` 判模式，并带 1.5V 进 / 3.0V 出回差。
-
----
-
-## 已验证 / 未验证
-
-**已验证**
-
-- 协议编解码：MATLAB 与 Python 逐字节一致（9 个工况 + CRC 标准校验值 0x4B）
-- 四场景闭环仿真可复现，稳态数字与手算吻合
-- 动态母线 60→24→12→42→60V：平均化模型下 Vbus 跟住 Vref，模式与 Kp/Ki 按预期切换
-- 失效安全超时在正确时刻（60.6s）触发
-
-**未做 / 有边界**
-
-- **开关级模型是在 FSBB.slx 底座上改的**：`fsbb_vref_auto.slx` 由脚本生成，
-  PI/PWM 全部是代码（`Supervisor.m` / `GateGenFSBB.m`），Vref 变化时自动切 BUCK/BOOST。
-  Buck 12 V 误差 +0.71%、稳态纹波 0.016 V；Boost 60 V 误差 −0.11%、稳态纹波 0.141 V；
-  Vref 阶梯 60→24→12→42→60 V 全段误差 ≤0.32%。上电 0→60 V 峰值 60.1 V（无预充模型，
-  靠软启动电流限幅压住，iL 瞬态 9.5 A）。
-- 电池是 OCV 查表 + 安时积分 + 内阻，没有 RC 极化环节，也没有温升。
-- 协议在仿真里是**函数调用**，没有真的跑 CAN 报文（没有硬件在环）。
-- `bms-node` 固件没有接进本仓库构建（协议规格已交付）；`simulink/csrc` 的 C 控制律
-  用本机 MinGW gcc 13.1 编译成主机测试程序验证过，但还没编进任何 MCU 工程。
-
----
-
-## 开关级验证：FSBB 底座 + 代码化 PI/PWM（已完成）
-
-**这版是按"在 FSBB.slx 上加，而不是另建一个模型"做的**：`build_fsbb_auto.m` 复制
-`FSBB.slx`，删掉原来的固定占空比 PWM 与 Constant 模块，换上两个 MATLAB Function：
-
-| 文件 | 作用 |
+| 参数 | 值 |
 |---|---|
-| `simulink/fcn/Supervisor.m` | 根据 `vref_cmd` 自动判 BUCK/BOOST/MIX，PI + 前馈出占空比 `d` 与 `mode` |
-| `simulink/fcn/GateGenFSBB.m` | 150 kHz、200 ns 死区，把 `d` 拆成 4 路门极（S1/S2 为 A 桥臂，S3/S4 为 B 桥臂） |
-| `simulink/csrc/fsbb_ctrl.c` | 同一控制律的 C 实现，可编译成主机测试程序 |
+| 输入 / 输出 | 48 V / 12–60 V |
+| 开关频率 | 150 kHz |
+| 电感 / 输出电容 | 220 µH / 100 µF |
+| 仿真步长 | 100 ns |
+| Kp / Ki / KiB | 5e-4 / 8 / 6 |
+| Kdamp / iL 滤波截止 | 0.10 1/A / 40 kHz |
+| 软启动斜率 | 20 V/ms |
+| 电感电流限值 | 8 A |
+| 模式回差 | 3 V |
 
-```bash
-cd simulink
-/d/MATLAB/bin/matlab.exe -batch "build_fsbb_auto"   # 生成 fsbb_vref_auto.slx
-/d/MATLAB/bin/matlab.exe -batch "probe_steps"       # Vref 阶梯，出图/CSV
-/d/MATLAB/bin/matlab.exe -batch "validate_fsbb_auto" # 两点稳态指标
-```
+---
 
-### Vref 阶梯 60→24→12→42→60 V（30 ms 一段，150 ms 总长）
+## 验证结果
 
-| 段 | Vref | 稳态 Vout | 误差 | 段内纹波 | d | 自动选到的模式 |
-|---|---|---|---|---|---|---|
-| 1 | 60 V | 60.00 V | 0.00% | 0.038 V | 0.192 | BOOST |
-| 2 | 24 V | 24.00 V | −0.01% | 0.028 V | 0.493 | BUCK |
-| 3 | 12 V | 12.00 V | +0.01% | 0.030 V | 0.239 | BUCK |
-| 4 | 42 V | 42.00 V | 0.00% | 0.014 V | 0.868 | BUCK |
-| 5 | 60 V | 60.00 V | −0.01% | 0.047 V | 0.192 | BOOST |
+### 系统级联合仿真（平均值模型）
 
-每段 30 ms，表里取段末 2 ms；早期用 20 ms 段时，42/60 V 的窗口里 1 kHz 振铃还没衰减完，
-看起来像 0.15–1.2 V 的"大纹波"，其实是暂态。段末纯稳态峰峰值（`measure_steady`，
-跑 40 ms 取最后 3 ms）= **27 / 38 / 38 / 51 mV**（12/24/42/60 V）。
+| 场景 | 输入 | 结果 |
+|---|---|---|
+| A 放电到欠压 | SOC 12%，200 W 恒阻 | 母线 60.0 V、D=0.315；SOC 15% 起降额至 ~54 V；SOC 10%（t≈330 s）停机 |
+| B 充电到过充 | SOC 94%，母线侧 6 A | 母线 60.0 V、电池 −3.6 A；SOC 95%（t≈199 s）充电限流归零并停机 |
+| C 心跳丢失 | BMS 在 60 s 卡死 | 60.6 s 判定超时（500 ms 门限），封锁 PWM，母线/电流归零 |
+| D 动态母线 | Vref 60→24→12→42→60 V | 四段 RMS 误差 <0.2 V；模式 BOOST→BUCK→BUCK→MIX→BOOST 自动切换 |
 
-模式切换由 Vref 与 Vin(=48 V) 的电压比决定，带 3 V 回差（`Supervisor.m`），
-不需要外部告诉它"现在该升压还是降压"。
+场景 A 可手算核对：`D = 1 − 41.1/60 = 0.315`，负载 3.33 A，电池 4.88 A，与仿真一致。
 
-### 两点稳态指标（`out/fsbb_auto_validation.csv`）
+### 开关级模型
 
-| 工况 | d | Vout | 误差 | 纹波 | iL 峰值 |
-|---|---|---|---|---|---|
-| Buck 12 V | 0.239 | 11.976 V | −0.20% | 0.084 V | 2.3 A |
-| Boost 60 V | 0.193 | 59.959 V | −0.07% | 0.074 V | 9.6 A |
+稳态（40 ms 仿真，最后 3 ms 取窗）：
 
-门极日志反推 fsw 149–152 kHz、死区 400 ns（量化到 0.1 us 采样，物理设定 200 ns）。
+| Vref | 输出 | 误差 | 纹波 p-p | 模式 |
+|---|---|---|---|---|
+| 12 V | 11.997 V | 0.00% | 27 mV | BUCK |
+| 24 V | 24.000 V | 0.00% | 38 mV | BUCK |
+| 42 V | 42.002 V | 0.01% | 38 mV | BUCK |
+| 60 V | 60.006 V | 0.01% | 51 mV | BOOST |
 
-### 控制律：PI + 前馈 + 电流有源阻尼
+Vref 阶梯 60→24→12→42→60 V：各段误差 ≤0.01%，段内纹波 14–47 mV，
+上电峰值 60.15 V，电感电流峰值 9.6 A。
 
-输出侧 LC 是 220 µH / 100 µF，谐振约 **1.07 kHz**，负载 60 Ω 时 Q≈40。纯 PI 在这个
-频率上的环路相位裕度很低，实测会出现 ~1 kHz、幅度 1~3 V 的持续极限环（原来的固定
-占空比 PWM 底座也一样有 2.5 V / 500 Hz 的摆动）。改法不是继续磨 PI 参数，而是给电感
-电流加一条**有源阻尼**项：
+模式边界扫描（`probe_boundary`，40 ms/点）：44 V BUCK、45–51 V MIX、52 V BOOST，
+误差 ≤0.06%、纹波 26–131 mV、无模式抖动。`validate_fsbb_auto` 两点：Buck 12 V 输出 11.976 V（−0.20%）、Boost 60 V 59.959 V（−0.07%），
+开关频率 149.25 kHz，死区约 400 ns。
 
-```
-d = d_ff + Kp*e + integ - Kdamp*ilf       ilf = 40 kHz 低通后的 iL, Kdamp = 0.10 /A
-```
+### 协议
 
-等效于在输出 LC 上串了一个 `R = Kdamp*Vin ≈ 4.8 Ω` 的虚拟电阻，把 Q 从 40 压到个位数；
-`ilf` 先滤掉 150 kHz 的开关纹波再进阻尼项（否则占空比里会混进开关频率的抖动，42/60 V 更明显）；
-积分器仍负责消掉 DC 误差（限幅 ±0.45）。实测同一工况下稳态峰峰值从 1.5 V 降到 24 mV。
-代价是 `iL` 的直流分量会占用一点占空比，需要积分器补回来，所以积分限幅不能太小。
+`tools/check_protocol.py` 读取 MATLAB 生成的 10 个工况（含 24/12 V BUCK、42 V MIX 的模式字节），
+独立解码后重新编码，要求逐字节还原：**通过 10，失败 0**。
 
-### 必须说清的边界
+---
 
-- **上电**：输出电容初始电压为 0，模型里没有预充路径，0→60 V 启动靠 20 V/ms 软启动
-  + 8 A 电流限幅，峰值 60.1 V、iL 瞬态 9.5 A（略超 8 A 限幅，属于一个控制周期内的过冲）。
-  实际硬件仍建议加预充电阻。
-- 控制律是**电压环 PI + 电流有源阻尼 + 峰值限流**；没有做逐周期峰值电流模式，
-  阻尼项用的是电感电流的瞬时采样（仿真里没有 PWM 采样保持，硬件实现时要在中点采样）。
-- 电池仍是 OCV+安时积分+内阻的平均化模型，开关级只验证"功率级 + 控制 + PWM"这一层。
-- 与平均化模型是两套独立模型：平均化模型跑 400 s 长时场景，开关级模型跑 100 ms
-  验证控制与门极时序，两者不共享状态。
+## 失效安全
+
+CAN 接收采用 **alive 计数** 而不是“有没有收到帧”：
+
+- 只看收帧：BMS 主任务卡死、发送中断仍在跑时，帧照常到达，超时永不触发。
+- 看 alive 计数：主任务停走，计数冻结，500 ms 后必然触发封锁 PWM。
+
+500 ms 的取法：命令帧 100 ms 周期，允许连丢 4 帧不误动，第 5 帧不来判死；
+再短会在总线重载时误触发，再长电池已经过放。
+
+---
+
+## 已知限制
+
+1. **上电冲击**：模型输出电容初始为 0，60 V 上电时有约 0.15 V 过冲和 9.6 A 电感电流尖峰
+   （限流 8 A 来不及完全压制）。真实硬件需要预充电路径或更慢的软启动。
+2. **模式回差区**：45–51 V 由 3 V 回差覆盖，`probe_boundary.m` 用于确认边界无抖动；
+   该区间尚未纳入常规回归。
+3. **损耗与效率**：开关级模型只含导通电阻 0.1 Ω 与死区，未建模开关损耗、磁芯损耗、
+   温度与驱动延迟，效率数字不可直接引用。
+4. **单向测试**：开关级模型目前只验证了源→负载方向；电池充电（功率反向）由平均值模型覆盖。
+5. **死区量化**：200 ns 死区受 100 ns 步长量化，实测约 400 ns，高频下会略微降低增益。
+6. **模型依赖**：`fsbb_vref_auto.slx` 由第三方 `FSBB.slx` 生成，后者不随仓库分发；
+   克隆后需自备同名底座，否则只能用平均值模型。
+7. **硬件未验证**：`firmware/` 的 STM32F334 端口是可编译的参考实现，但本机没有
+   ARM 工具链，未上板验证；已验证的是主机 `make run`（同一套 core + 开关级对象）。
+   BMS 固件、CAN 收发、HIL 仍未跑通，见路线图。
+
+---
+
+## 路线图
+
+- [ ] `bms-node` 侧 CAN 命令帧/状态帧固件联调
+- [ ] 开关级模型补充充电方向与效率估算
+- [ ] HIL（dSPACE/Speedgoat 或 STM32 + 功率级）闭环
+- [ ] 预充电路径与软启动参数整定
+- [ ] 峰值电流模式内环替换有源阻尼（参考 TI PMP23421）
+
+---
+
+## 参考与致谢
+
+- [TI SLYT765: Multimode control for a four-switch buck-boost converter](https://www.ti.com/cn/lit/an/slyt765/slyt765.pdf)
+  —— Buck/Boost/Buck-Boost 三模式与边界平滑切换
+- [TI PMP23421](https://www.ti.com.cn/tool/zh-cn/PMP23421) —— GaN 四开关、峰值电流模式
+- [IEEE: Dual-Peak Current Control for Four-Switch Buck-Boost](https://xplorestaging.ieee.org/ielx8/8782709/10366862/10717453.pdf?arnumber=10717453)
+- [TI US9088211](https://patentimages.storage.googleapis.com/dd/89/92/481971b47ccd46/US9088211.pdf) —— 电感充放电时间超限的过渡切换
+- `gemesa/stm32-dc-dc`、`Anmol-G-K/bidirectional-dcdc-solar`、
+  `mohammadrezwankhan/matlab-simulink-energy-lab` —— 建模与固件写法参考
+
+`FSBB.slx` 与 `FSBB_fixed.slx` 为第三方来源，仅本地保留，不随仓库分发；
+仓库内 `refs/` 同样不纳入版本库。

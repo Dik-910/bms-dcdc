@@ -290,6 +290,40 @@ DC 误差仍由
 
 100 kHz、Ts=1e-7 跑 330 s 需要 10⁹ 步量级，不现实；长时场景只能平均化。
 
+## 5.6 上板固件（`firmware/`，新增）
+
+目标：把仿真里跑通的同一套控制律搬到板子上，让板子脱离 MATLAB 也能复现
+Vref 自动切换、CAN 命令、失效安全。
+
+| 层 | 文件 | 说明 |
+|---|---|---|
+| core | `firmware/core/fsbb_ctrl.c` | `Supervisor.m` 的 C 孪生：模式回差、前馈、PI、软启动、阻尼、限流 |
+| core | `firmware/core/can_protocol.c` | `DC_CMD`/`DC_STS` 编解码 + CRC-8/SAE-J1850，自检向量 `25 03 E8 07 D0 78 02 96` |
+| core | `firmware/core/app.c` | 命令 -> 控制核心；`alive` 变化才刷新，500 ms 看门狗关断 |
+| port | `firmware/port/host/` | 100 ns 开关级对象（220 µH/100 µF/60 Ω/150 kHz/200 ns）+ 虚拟 CAN |
+| port | `firmware/port/stm32f334/` | HRTIM 四路门极、ADC、bxCAN、20 kHz TIM6 控制中断 |
+| test | `firmware/test/host_main.c` | 协议自检 + 闭环 + 失效安全 + bench |
+
+已验证（主机 gcc 13.1，`cd firmware && mingw32-make run`）：
+
+```
+CAN codec: CRC check 0x4B, frame vector 25 03 E8 07 D0 78 02 96 OK
+ seg  Vref  mean     err%   ripple
+  1     60   59.571   -0.71  0.6320   <- 含上电，30 ms 窗口
+  2     24   24.003    0.01  0.0540
+  3     12   11.999   -0.01  0.0183
+  4     42   41.997   -0.01  0.0232
+  5     60   59.995   -0.01  0.0643
+fail-safe: state -> FAULT at t=621 ms（最后一条命令后 500 ms）
+```
+
+与仿真的差异：板上门极由 HRTIM 硬件产生（软件只写比较值），控制中断 20 kHz
+（`app_set_control_period(50e-6)`），不是 Simulink 的 1 µs 调用。
+
+**未完成**：本机没有 arm-none-eabi 工具链，STM32F334 端口未编译、未上板；
+上板前先按 `firmware/port/stm32f334/README.md` 核对时钟树、引脚与 ADC 系数。
+上电 1 s 无 CAN 时板子进入 bench 模式（60→24→12→42→60 V 循环），用于脱机演示。
+
 ## 6. 文件清单
 
 ```
