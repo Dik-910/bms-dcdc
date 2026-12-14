@@ -18,7 +18,9 @@ Vin  = 48;
 H    = 3;           % hysteresis band around Vin [V]
 Kp   = 0.0005;
 Ki   = 8;           % buck integral gain (boost uses KiB: RHP zero)
-KiB  = 2.5;         % boost integral gain
+KiB  = 6.0;         % boost integral gain
+Kdamp = 0.10;      % inductor-current damping [1/A]: virtual series R = Kdamp*Vin
+                   %   output LC has Q~40 at 1.07 kHz, PI alone leaves it ringing
 Ts   = 1e-6;        % regulator grid
 slew = 20e6;        % soft-start ramp [V/s]
 dmin = 0.02; dmax = 0.98;
@@ -85,13 +87,13 @@ else
     KiNow = Ki;
 end
 e = vr - vout;
-d = dff + Kp * e + integ;
+d = dff + Kp * e + integ - Kdamp * iL;   % -Kdamp*iL: active damping
 % conditional integration (no wind-up while the duty is saturated)
 if (e > 0 && d < dmax) || (e < 0 && d > dmin)
     integ = integ + KiNow * Ts * e;
-    integ = max(-0.12, min(0.12, integ));
+    integ = max(-0.45, min(0.45, integ));
 end
-d = dff + Kp * e + integ;
+d = dff + Kp * e + integ - Kdamp * iL;
 
 % peak-current limit: bleed the duty off while the inductor runs hot
 if iL > ilim

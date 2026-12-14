@@ -11,7 +11,8 @@ function [s1, s2, s3, s4] = GateGenFSBB(t, d, mode) %#codegen
 %       S1 -> high side leg A, S2 -> low side leg A
 %       S3 -> high side leg B, S4 -> low side leg B
 %   Keep this mapping; no tag swap.
-T  = 1/150e3;          % 150 kHz, matches FSBB pwm generator
+T  = 6.7e-6;           % 67 x 100 ns: switching edges sit on the solver grid
+                        % (1/150e3 = 6.6667 us gives a 66/67-sample beat)
 dd = 200e-9 / T;       % dead time as a fraction of the period
 
 if d < 0, d = 0; elseif d > 0.95, d = 0.95; end

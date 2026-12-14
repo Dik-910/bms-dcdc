@@ -23,6 +23,7 @@ typedef struct {
     double Kp;       /* PI proportional gain [1/V]               */
     double Ki;
     double KiB;       /* PI integral gain [1/(V*s)]               */
+    double Kdamp;     /* inductor-current damping gain [1/A]      */
     double Ts;       /* regulator grid [s]                       */
     double Tsw;      /* switching period [s]                     */
     double dead;     /* dead time [s]                            */
