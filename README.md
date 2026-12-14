@@ -44,10 +44,12 @@ bms-dcdc/
 ├── bms-node/                        BMS 从控节点固件（独立仓库，.gitignore）
 ├── docs/
 │   ├── can_protocol.md              BMS ↔ DC-DC 应用层协议（唯一真源）
+│   ├── bms_dcdc.dbc                 两条报文的 DBC（can-studio/PCAN-View 直接读）
 │   └── HANDOVER.md                  交接文档：现状、未完成项、环境问题
 ├── tools/
 │   ├── can_codec.py                 协议编解码基准实现
 │   ├── check_protocol.py            跨语言逐字节核对
+│   ├── bms_sim.py                   BMS 侧 CAN 模拟器（发 DC_CMD，收并解码 DC_STS）
 │   └── fsbb_ctrl_test.c             C 版控制律的主机测试
 ├── simulink/
 │   ├── bms_dcdc_joint.slx           系统级联合仿真模型（脚本生成）
@@ -144,6 +146,50 @@ gcc -O2 -std=c99 -Wall -o tools/fsbb_ctrl_test.exe \
 ```
 
 输出 Vref 阶梯响应与门极真值表，用于检查控制律可移植性与门极无直通。
+
+---
+
+## 联调：三层，别混为一谈
+
+仓库里现在有两条链路，能力完全不同：
+
+| 层 | 谁和谁说话 | 怎么跑 | 现在有没有 |
+|---|---|---|---|
+| L1 信号级 | `BMSCore` ↔ `PowerStage/Ctrl`（Simulink 内部直连） | `run_joint_model` | 有 |
+| L2 帧级 | BMS 打包 ↔ DCDC 解包（同一台电脑，字节流） | 见下 | 部分：`verify_protocol` 只对帧，不闭环 |
+| L3 总线级 | BMS 板/上位机 ↔ F334 板（真实 CAN） | `tools/bms_sim.py` + 板子 | 有模拟器，板子未上电 |
+
+L1 是控制律验证，L2 防的是「缩放/字节序/CRC/看门狗」这类只有打包才暴露的错，
+L3 才是真正的联调。**上位机不是 L1/L2 的必需品，L3 才需要。**
+
+### L2：不接硬件，在电脑上跑帧级闭环
+
+```bash
+python tools/bms_sim.py --self-test                 # 编解码 + CRC 自检
+python tools/bms_sim.py --interface virtual \
+       --demo-peer --duration 5                     # 假 DCDC 回帧，整条链路跑通
+```
+
+`--demo-peer` 起一个同进程的假从机，只为验证编解码与 alive/看门狗；真实闭环要接 L3。
+
+### L3：接 USB-CAN 或 vcan
+
+```bash
+pip install python-can
+# Windows + PCAN
+python tools/bms_sim.py --interface pcan --channel PCAN_USBBUS1 --duration 30
+# Linux vcan0（无硬件也能端到端）
+python tools/bms_sim.py --interface socketcan --channel vcan0 --profile 60:1,24:1,12:1,42:1,60:1
+```
+
+收到的 `DC_STS` 会解码成 `state/vbus/ibus/duty/fault`，`age` 超过 500 ms 会标
+`TIMEOUT`；`--csv` 可落盘。`docs/bms_dcdc.dbc` 可以直接被
+[can-studio](https://github.com/Dik-910/can-studio) 的报文监视页载入，
+总线上的 `0x18FF0020`/`0x18FF0010` 就会显示成物理量而不是十六进制。
+
+can-studio 本身是 UDS 诊断上位机（`link.py` 只有 SocketCAN + 假链路），
+它的「报文监视」页正好补上我们缺的**总线观测**；但它没有「周期发 DC_CMD」
+的应用层，所以 BMS 模拟放在本仓库的 `tools/bms_sim.py`，两边用同一个 DBC。
 
 ---
 

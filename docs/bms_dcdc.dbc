@@ -1,0 +1,41 @@
+VERSION "bms-dcdc 1.0"
+
+NS_ :
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	VAL_TABLE_
+
+BS_:
+
+BU_: BMS DCDC
+
+BO_ 419364896 DC_CMD: 8 BMS
+ SG_ mode : 7|4@0+ (1,0) [0,15] "" DCDC
+ SG_ alive : 3|4@0+ (1,0) [0,15] "" DCDC
+ SG_ ilim_chg : 15|16@0+ (0.1,0) [0,6553.5] "A" DCDC
+ SG_ ilim_dsg : 31|16@0+ (0.1,0) [0,6553.5] "A" DCDC
+ SG_ vref : 47|8@0+ (0.5,0) [0,127.5] "V" DCDC
+ SG_ prot : 55|8@0+ (1,0) [0,255] "" DCDC
+ SG_ crc : 63|8@0+ (1,0) [0,255] "" DCDC
+
+BO_ 419364880 DC_STS: 8 DCDC
+ SG_ state : 7|4@0+ (1,0) [0,15] "" BMS
+ SG_ alive : 3|4@0+ (1,0) [0,15] "" BMS
+ SG_ vbus : 15|16@0+ (0.1,0) [0,6553.5] "V" BMS
+ SG_ ibus : 31|16@0- (0.1,0) [-3276.8,3276.7] "A" BMS
+ SG_ duty : 47|8@0+ (0.4,0) [0,102] "%" BMS
+ SG_ fault : 55|8@0+ (1,0) [0,255] "" BMS
+ SG_ crc : 63|8@0+ (1,0) [0,255] "" BMS
+
+VAL_ 419364896 mode 0 "STOP" 1 "BUCK" 2 "BOOST" 3 "MIX" ;
+VAL_ 419364896 prot 0 "OV" 1 "UV" 2 "OC" 3 "OD" 4 "OT" 5 "UT" ;
+VAL_ 419364880 state 0 "INIT" 1 "READY" 2 "RUN" 3 "FAULT" ;
+VAL_ 419364880 fault 0 "OV" 1 "UV" 2 "OC" 3 "OT" 4 "DRV" 5 "CAN" ;
+
+CM_ BO_ 419364896 "BMS -> DCDC, 100 ms, checksum CRC-8/SAE-J1850 over bytes 0..6";
+CM_ BO_ 419364880 "DCDC -> BMS, 100 ms, checksum CRC-8/SAE-J1850 over bytes 0..6";
+CM_ SG_ 419364896 mode "mode is chosen from Vref/Vbat ratio, not charge direction";
+CM_ SG_ 419364896 alive "increments every frame; receiver watches it move";
+CM_ SG_ 419364880 duty "duty_percent / 0.4, saturates at 102%";
