@@ -14,7 +14,9 @@ if nargin < 1, mode = 'const'; end
 here = fileparts(mfilename('fullpath'));
 fcnDir = fullfile(here, 'fcn');
 src = fullfile(here, 'fsbb_vref_auto.slx');
-if strcmp(mode, 'step'), name = 'fsbb_casc_step'; else, name = 'fsbb_cascade_sw'; end
+if strcmp(mode, 'step'), name = 'fsbb_casc_step';
+elseif strcmp(mode, 'load'), name = 'fsbb_casc_load';
+else, name = 'fsbb_cascade_sw'; end
 dst = fullfile(here, [name '.slx']);
 assert(isfile(src), 'fsbb_vref_auto.slx missing - run build_fsbb_auto first');
 copyfile(src, dst);
@@ -75,6 +77,21 @@ add_line(m, 'C2/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
 add_line(m, 'Rload/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
 add_line(m, 'VM2/LConn2', 'Voltage Measurement/LConn2', 'autorouting', 'on');
 
+if strcmp(mode, 'load')
+    % extra 3.3 ohm load switched in at 30 ms by a breaker (external control):
+    % 1 A -> 2 A load step for the transient test
+    add_block([m '/Series RLC Branch4'], [m '/Rload2'], 'Position', [1240 760 1270 800]);
+    set_param([m '/Rload2'], 'Resistance', '3.3');
+    add_block('powerlib/Elements/Breaker', [m '/LoadSW'], ...
+        'External', 'on', 'Position', [1310 780 1360 820]);
+    add_block('simulink/Sources/Step', [m '/LoadStep'], ...
+        'Time', '0.03', 'Before', '0', 'After', '1', 'Position', [1200 860 1240 890]);
+    add_line(m, 'L2/RConn1', 'Rload2/LConn1', 'autorouting', 'on');
+    add_line(m, 'Rload2/RConn1', 'LoadSW/LConn1', 'autorouting', 'on');
+    add_line(m, 'LoadSW/RConn1', 'Voltage Measurement/LConn2', 'autorouting', 'on');
+    add_line(m, 'LoadStep/1', 'LoadSW/1', 'autorouting', 'on');
+end
+
 % ------------------------------------------------ buck control + gates
 add_block('simulink/User-Defined Functions/MATLAB Function', [m '/BuckCtrl'], ...
     'Position', [760 900 880 980]);
@@ -121,6 +138,18 @@ add_line(m, 'Clock3/1', 'GateGenBuck/1', 'autorouting', 'on');
 
 add_line(m, 'GateGenBuck/1', 'Q5/1', 'autorouting', 'on');
 add_line(m, 'GateGenBuck/2', 'Q6/1', 'autorouting', 'on');
+add_block('simulink/Sinks/Terminator', [m '/Term_Q5m'], 'Position', [1060 600 1080 620]);
+add_block('simulink/Sinks/Terminator', [m '/Term_Q6m'], 'Position', [1060 780 1080 800]);
+add_line(m, 'Q5/1', 'Term_Q5m/1', 'autorouting', 'on');
+add_line(m, 'Q6/1', 'Term_Q6m/1', 'autorouting', 'on');
+add_block('simulink/Signal Routing/Goto', [m '/G_mode2'], 'GotoTag', 'MODE2G', ...
+    'Position', [1140 660 1170 680]);
+add_line(m, 'BuckCtrl/2', 'G_mode2/1', 'autorouting', 'on');
+add_block('simulink/Signal Routing/From', [m '/F_mode2'], 'GotoTag', 'MODE2G', ...
+    'Position', [1500 960 1530 980]);
+add_block('simulink/Sinks/To Workspace', [m '/log_mode2'], 'VariableName', 'log_mode2', ...
+    'SaveFormat', 'Timeseries', 'MaxDataPoints', 'inf', 'Position', [1560 960 1640 990]);
+add_line(m, 'F_mode2/1', 'log_mode2/1', 'autorouting', 'on');
 
 % ------------------------------------------------ logging
 add_block('simulink/Sinks/To Workspace', [m '/log_V2'], 'VariableName', 'log_V2', ...
@@ -141,8 +170,89 @@ add_block('simulink/Signal Routing/From', [m '/F_IL2'], 'GotoTag', 'IL2', ...
     'Position', [700 520 730 540]);
 add_line(m, 'F_IL2/1', 'BuckCtrl/6', 'autorouting', 'on');
 
+decorate(m);
 save_system(m);
 fprintf('[cascade] %s built (%s)\n', m, dst);
+end
+
+function decorate(m)
+%DECORATE  user-facing scopes, tidy cluster layout, annotations.
+try
+    add_block('simulink/Signal Routing/Mux', [m '/Mux_V'], 'Inputs', '2', ...
+        'Position', [1900 300 1905 345]);
+    add_block('simulink/Signal Routing/From', [m '/F_V1s'], 'GotoTag', 'Vo', ...
+        'Position', [1820 305 1850 325]);
+    add_block('simulink/Signal Routing/From', [m '/F_V2s'], 'GotoTag', 'V2m', ...
+        'Position', [1820 345 1850 365]);
+    add_line(m, 'F_V1s/1', 'Mux_V/1', 'autorouting', 'on');
+    add_line(m, 'F_V2s/1', 'Mux_V/2', 'autorouting', 'on');
+    add_block('simulink/Sinks/Scope', [m '/Scope_V1V2'], 'Position', [1970 290 2010 355]);
+    set_param([m '/Scope_V1V2'], 'ShowLegend', 'on');
+    add_line(m, 'Mux_V/1', 'Scope_V1V2/1', 'autorouting', 'on');
+    add_block('simulink/Sinks/Display', [m '/Disp_V2'], 'Position', [1970 420 2030 450]);
+    add_block('simulink/Signal Routing/From', [m '/F_V2d'], 'GotoTag', 'V2m', ...
+        'Position', [1900 425 1930 445]);
+    add_line(m, 'F_V2d/1', 'Disp_V2/1', 'autorouting', 'on');
+catch err
+    warning('decorate:scopes', '%s', err.message);
+end
+
+pos = { ...
+ 'G_vref',            [880 300 910 320];
+ 'F_vref1',           [880 340 910 360];
+ 'F_vref2',           [880 380 910 400];
+ 'VrefSplit',         [960 300 1080 400];
+ 'C_mode',            [960 430 990 460];
+ 'Term_mode',         [1120 440 1140 460];
+ 'BuckCtrl',          [1000 610 1120 700];
+ 'Clock2',            [900 650 930 680];
+ 'F_Vo',              [900 600 930 620];
+ 'F_V2a',             [900 690 930 710];
+ 'F_en1',             [900 720 930 740];
+ 'F_IL2',             [900 750 930 770];
+ 'GateGenBuck',       [1000 900 1120 980];
+ 'Clock3',            [900 900 930 930];
+ 'F_d2',              [900 960 930 980];
+ 'F_en2',             [900 990 930 1010];
+ 'Q5',                [1350 590 1400 640];
+ 'Q6',                [1350 700 1400 750];
+ 'CM2',               [1280 650 1300 700];
+ 'L2',                [1470 600 1500 650];
+ 'C2',                [1560 800 1600 850];
+ 'Rload',             [1680 600 1710 650];
+ 'VM2',               [1780 790 1800 840];
+ 'G_V2',              [1720 760 1750 780];
+ 'F_V2b',             [1780 760 1810 780];
+ 'log_V2',            [1860 760 1940 790];
+ 'G_d2',              [1130 830 1160 850];
+ 'F_d2b',             [1190 850 1220 870];
+ 'log_d2',            [1270 850 1350 880];
+ 'G_IL2',             [1480 540 1510 560];
+ 'F_IL2b',            [1540 540 1570 560];
+ 'log_IL2',           [1610 540 1690 570]};
+for i = 1:size(pos, 1)
+    b = [m '/' pos{i, 1}];
+    try, set_param(b, 'Position', pos{i, 2}); catch, end
+end
+try
+    set_param([m '/log_IL2'], 'Position', [1610 540 1690 570]);
+catch
+end
+
+notes = { ...
+ '① 目标电压：改左侧 vref 常数块（12–60 V），点 Run', [880 250];
+ '② V1 = FSBB 输出（中间母线）', [880 470];
+ '   Vref ≥ 12.5 V：第一级直接输出 Vref；Vref ≤ 11.5 V：第一级固定 12 V', [880 500];
+ '③ V2 = 二级 Buck 输出（5 V / 3.3 V）→ 看右侧 Scope_V1V2（红色）与 Disp_V2', [1760 240];
+ '二级 Buck 功率级：Q5/Q6、L2=22 uH、C2=100 uF、Rload=3.3 Ω', [1300 1050]};
+for i = 1:size(notes, 1)
+    try
+        a = Simulink.Annotation(m, notes{i, 1});
+        a.Position = [notes{i, 2} 420 30];
+        a.FontSize = 11;
+    catch
+    end
+end
 end
 
 function set_mfcn_code(blk, code)

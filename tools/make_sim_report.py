@@ -87,10 +87,18 @@ bullet('新增二级同步 Buck 功率级：Q5/Q6（Ron 0.1 Ω）、L2 = 22 uH�
 bullet('新增 BuckCtrl：d2 = Vref/V1（前馈）+ 慢 PI 修正 − 虚拟电阻阻尼项 '
        'Rd·(iL2 − V2/R2)/V1，Rd = 1.0 Ω；限幅 0.02–0.95，en = 0 时双管关断。'
        '阻尼项是必须的：二级 LC 的 Q≈7，只做前馈时 3.3 kHz 谐振会把纹波放大到 0.6 V p-p。')
+bullet('二级 Buck 增加逐周期过流保护：iL2 > 3.0 A 立即关断双管（d2 = 0），电流回落到 2.0 A 以下'
+       '自动恢复；保护状态在 mode2 = 2 中可观测。')
 bullet('第一级（Supervisor / GateGenFSBB）逻辑不变，其目标电压由 VrefSplit 在两级之间自动切换，'
        '软件不需要外部干预。')
+bullet('模型内新增两个示波器：Scope_V1V2（蓝 = V1 中间母线，红 = V2 负载输出）和 Disp_V2'
+       '（V2 当前值），并加了三行中文注释说明“改哪个块、看哪个 Scope”。')
 para('模型文件：simulink/fsbb_cascade_sw.slx（由 build_cascade_sw.m 从 fsbb_vref_auto.slx 自动生成，'
      '不手改基础模型）。运行 probe_casc_sw.m 可复现本报告全部波形。')
+para('模型怎么读：左侧 vref 常数块 = 目标电压（12–60 V，直接双击改）；中间蓝色/红色波形来自'
+     'Scope_V1V2——蓝色 V1 是第一级输出（中间母线），红色 V2 才是负载端（3.3/5 V）；'
+     '右侧 Disp_V2 显示 V2 的实时数值。')
+figure('model_cascade.png', '图 0  级联模型总览：左侧改 Vref，右侧看 V1/V2')
 
 doc.add_heading('3  测试结果', level=1)
 para('测试条件：48 V 输入，150 kHz，powergui 离散 1e-7，40 ms 仿真，取最后 3 ms 统计。')
@@ -112,6 +120,39 @@ table(['时刻', 'Vref', 'V1 中间母线', 'V2 负载', 'd2'],
        ['37 ms', '5 V', '11.99 V', '5.00 V', '0.438'],
        ['57 ms', '3.3 V', '11.99 V', '3.30 V', '0.282']])
 figure('casc_sw_step.png', '图 6  12 → 5 → 3.3 V 阶跃：20 ms 后二级 Buck 接管，40 ms 后降为 3.3 V')
+
+doc.add_heading('3.2  短路 / 过流保护（V2 = 5 V，负载 3.3 → 0.33 Ω）', level=1)
+para('把二级负载从 3.3 Ω 换成 0.33 Ω（约 10 倍过载）模拟输出短路。保护动作：iL2 超过 3.0 A 时'
+     '双管立即关断，电流回落到 2.0 A 以下再恢复，属于“打嗝式”限流，不会炸管。')
+table(['工况', 'V2 输出', 'iL2 峰值', 'iL2 平均（>5 ms）'],
+      [['正常 3.3 Ω', '5.03 V', '1.52 A', '1.52 A'],
+       ['短路 0.33 Ω', '0.91 V', '3.43 A', '2.55 A']])
+figure('casc_sw_short.png', '图 7  短路保护：0.33 Ω 时 V2 跌到 0.9 V，iL2 被限制在 3.4 A 峰值')
+para('说明：限流值是“峰值 3.4 A / 平均 2.55 A”，比设定 3.0 A 略高，因为保护在 1 us 控制网格上执行，'
+     '两次判断之间电流还会上升约 0.4 A；对器件选型（MOSFET 与电感饱和电流）按 4 A 留裕量即可。')
+
+doc.add_heading('3.3  负载跳变（1 A → 2 A @ 30 ms）', level=1)
+para('用断路器在 30 ms 并入第二路 3.3 Ω 负载（等效 3.3 → 1.65 Ω），测二级输出的动态跌落与恢复：')
+table(['指标', '数值'],
+      [['跳变前 V2', '3.301 V'],
+       ['最大跌落', '686 mV（跌到 2.614 V）'],
+       ['恢复到 ±1% 的时间', '9.1 ms'],
+       ['iL2 峰值', '2.6 A（未触发 3 A 保护）']])
+figure('casc_sw_loadstep.png', '图 8  负载跳变 1 A → 2 A：输出跌落 686 mV，9 ms 内恢复')
+para('跌落偏大、恢复偏慢，原因是二级 Buck 的 PI 只做“慢修正”（Kp = 0.01、Ki = 100），'
+     '前馈在负载突变瞬间不提供额外占空比。若后续要求更硬的负载调整率，可把 Kp 提到 0.05 左右并'
+     '加负载电流前馈；当前参数优先保证稳态纹波（40 mV）。')
+
+doc.add_heading('3.4  60 V → 3.3 V 大信号阶跃', level=1)
+para('Vref 在 20 ms 从 60 V 直接切到 3.3 V，验证“第一级退出直出、第二级接管”的全过程：')
+table(['指标', '数值'],
+      [['V1 最低点', '9.82 V（二级 Buck 突然带载造成）'],
+       ['V2 超调峰值', '3.34 V（+1.2%）'],
+       ['30 ms 后 V2', '3.30 V'],
+       ['iL2 峰值', '3.19 A（未触发保护）']])
+figure('casc_sw_bigstep.png', '图 9  60 V → 3.3 V 大信号阶跃：V1 跌到 9.8 V 后回稳，V2 平滑升到 3.3 V')
+para('大信号下没有出现失稳或保护误动作，V1 的 9.8 V 跌落来自二级 Buck 在 12 V 母线上瞬间加载 1 A；'
+     '两级控制器都在 10 ms 量级内恢复。')
 
 doc.add_heading('4  波形说明', level=1)
 para('每张图有四个子图，含义相同，只是工作点不同：')
@@ -137,14 +178,20 @@ bullet('切换逻辑在软件里自动完成（VrefSplit 回差 11.5/12.5 V）�
 bullet('二级 Buck 必须加电感电流阻尼（Rd≈1 Ω），否则 LC 谐振在 3.3 kHz 处产生 0.6 V p-p 纹波。')
 bullet('动态切换已验证：20 ms 与 40 ms 各一次阶跃，V1 稳定在 12 V，V2 从 0 → 5.00 → 3.30 V，'
        '二级在 Vref 跌破 11.5 V 后自动接管、占空比随目标变化。')
-bullet('尚未验证：负载跳变、短路/过流保护，以及 60 V 直接切 3.3 V 的大信号动态，'
-       '这些需要在后续场景中补测。')
+bullet('负载跳变 1 A → 2 A：跌落 686 mV、9.1 ms 恢复；短路 0.33 Ω：iL2 峰值被限在 3.43 A、'
+       'V2 跌到 0.91 V，保护不误动作。')
+bullet('60 V → 3.3 V 大信号阶跃：V1 最低 9.82 V、V2 超调 1.2%、10 ms 内稳定，说明两级自动切换在'
+       '大信号下也成立。')
 
 doc.add_heading('6  复现', level=1)
 para('在 simulink 目录下运行：')
 para('matlab -batch "build_cascade_sw; probe_casc_sw"', size=9.5)
 para('输出：out/casc_sw_{60,24,12,5,3.3}V.png 与本报告第 3 节表格数据（out/casc_switches.csv）。',
      size=9.5)
+para('补充实验（分别运行）：', size=9.5)
+para('matlab -batch "probe_ocp"        % 短路/过流保护 -> out/casc_sw_short.png', size=9.5)
+para('matlab -batch "probe_load2"      % 负载跳变      -> out/casc_sw_loadstep.png', size=9.5)
+para('matlab -batch "probe_bigstep"    % 60->3.3 阶跃   -> out/casc_sw_bigstep.png', size=9.5)
 
 doc.save(DOC)
 print('saved', DOC)

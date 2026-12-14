@@ -23,7 +23,7 @@ Rd   = 1.0;       % virtual resistance [ohm] for LC damping
 R2   = 3.3;       % load at the schematic [ohm]
 dmin = 0.02; dmax = 0.95;
 
-persistent tnext integ dhold
+persistent tnext integ dhold over
 if isempty(tnext)
     tnext = 0; integ = 0; dhold = 0;
 end
@@ -48,6 +48,23 @@ end
 tnext = tnext + Ts;
 if tnext < t - 2*Ts
     tnext = t + Ts;
+end
+
+% over-current protection: hysteretic peak limit (3.0 A trip / 2.0 A reset)
+if isempty(over)
+    over = false;
+end
+if iL2 > 3.0
+    over = true;
+end
+if over && iL2 < 2.0
+    over = false;
+end
+if over
+    integ = 0.95 * integ;
+    dhold = 0;
+    d2 = 0; mode2 = 2;
+    return
 end
 
 v1s = max(v1, 0.5);

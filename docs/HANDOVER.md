@@ -15,6 +15,7 @@
 | 参考仓库下载 | ✅ 完成 | 5 个仓库在 `refs/`，**未纳入版本库**（第三方代码） |
 | GitHub 仓库 | ✅ 已建并推送 | 历史已清洗，`bms-dcdc.txt` 已从所有提交中移除 |
 | **开关级模型（FSBB.slx 底座）** | ✅ 完成并验证 | `fsbb_vref_auto.slx`：代码化 PI/PWM，Vref 60→24→12→42→60 V 自动切模式，误差 ≤1.4%，Buck 12 V 误差 −0.09% |
+| **开关级级联（+二级 Buck）** | ✅ 完成并验证 | `fsbb_cascade_sw.slx`：3.3/5 V 由 12 V 中间母线二次降压，纹波 40 mV；短路 3.43 A 限流、负载跳变 686 mV/9.1 ms、60→3.3 V 大信号均通过 |
 | bms-node 固件侧 CAN 代码 | ❌ 未开始 | 协议只在仿真侧实现；C 控制律已用 MinGW gcc 做主机验证 |
 | 硬件在环（HIL） | ❌ 未开始 | — |
 
@@ -142,6 +143,21 @@ FSBB 后级串了一个同步 Buck：Q5/Q6（Ron 0.1 Ω）、L2 = 22 µH、C2 = 
 `Rd·(iL2 − V2/R2)/V1` 后压到 40 mV。验证脚本 `probe_casc_sw.m`；动态切换用 `probe_dyn.m`（12→5→3.3 V 阶跃，V1 恒
 11.98 V，V2 依次 0 → 5.00 → 3.30 V）。波形逐图说明见
 `docs/仿真验证报告_开关级级联.docx`。
+
+模型可读性：新增 `Scope_V1V2`（蓝 V1 中间母线 / 红 V2 负载）和 `Disp_V2`，左边
+`vref` 常数块改目标电压；布局已整理成左侧控制、右侧功率级。注意 Vref=3.3 时 V1 显示
+12 V 是设计值（12 V 中间母线），3.3 V 在 V2。
+
+补充动态实验（2026-12-14）：
+
+| 实验 | 脚本 | 结果 |
+|---|---|---|
+| 短路/过流 | `probe_ocp.m` | 0.33 Ω 时 iL2 峰值 3.43 A、平均 2.55 A（滞环 3.0/2.0 A），V2 跌到 0.91 V |
+| 负载跳变 | `probe_load2.m` | 1 A→2 A（3.3→1.65 Ω @30 ms）：跌落 686 mV，9.1 ms 恢复 |
+| 大信号阶跃 | `probe_bigstep.m` | 60→3.3 V：V1 最低 9.82 V，V2 超调 1.2%，30 ms 后稳在 3.30 V |
+
+过流保护实现：`BuckCtrl.m` 内滞环（`iL2>3.0 A` 关双管、`<2.0 A` 恢复），`mode2=2` 可观测。
+教训：改 `fcn/*.m` 后必须重跑 `build_cascade_sw`（模型里是代码副本），否则改动不生效。
 
 ### 2.4 仓库
 
@@ -388,6 +404,12 @@ bms-dcdc/
 │   ├── build_fsbb_auto.m         复制 FSBB.slx → 用代码块替换 PI/PWM
 │   ├── probe_steps.m             Vref 阶梯 60→24→12→42→60 V 验证
 │   ├── probe_vrefs.m             稳态扫描 Vref ∈ {60,42,24,12} V
+│   ├── fsbb_cascade_sw.slx       开关级级联：FSBB + 二级同步 Buck（脚本生成）
+│   ├── build_cascade_sw.m        生成 fsbb_cascade_sw / fsbb_casc_step / fsbb_casc_load
+│   ├── probe_casc_sw.m           级联五点 60/24/12/5/3.3 V + 带标注波形
+│   ├── probe_ocp.m               短路/过流（0.33 Ω，滞环 3 A 限流）
+│   ├── probe_load2.m             负载跳变 1 A→2 A（断路器并 3.3 Ω）
+│   ├── probe_bigstep.m           60 V→3.3 V 大信号阶跃
 │   ├── validate_fsbb_auto.m      Buck/Boost 两点：误差/纹波/fsw/死区/iL
 │   ├── fcn/                      模型里的 MATLAB Function 源码
 │   │   ├── BMSCore.m             BMS 保护/降额/CAN 打包 + 模式判定
@@ -399,6 +421,9 @@ bms-dcdc/
 │   │   ├── CanRxSts.m            BMS 侧状态帧解析 + alive 超时
 │   │   ├── Supervisor.m          Vref→模式 + PI + 前馈（开关级）
 │   │   ├── GateGenFSBB.m         四路门极 + 200 ns 死区（开关级）
+│   │   ├── VrefSplit.m           级联切换：≥12.5 直出 / ≤11.5 走二级（回差）
+│   │   ├── BuckCtrl.m            二级 Buck：前馈 + 慢 PI + iL2 阻尼 + 3 A 滞环限流
+│   │   ├── GateGenBuck.m         二级同步 Buck 互补门极 + 200 ns 死区
 │   │   └── PICtrl.m              PI（备用纯函数路径）
 │   ├── csrc/                     控制律 C 版（fsbb_ctrl.c/.h，主机测试）
 │   └── out/                      波形 PNG + 降采样 CSV + 开关级 CSV
