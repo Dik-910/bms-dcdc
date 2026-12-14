@@ -1,4 +1,4 @@
-function build_cascade_sw()
+function build_cascade_sw(mode)
 %BUILD_CASCADE_SW  fsbb_vref_auto + second-stage synchronous buck (switching).
 %
 %   Starts from fsbb_vref_auto.slx (FSBB.slx + code PI/PWM, user layout) and
@@ -10,20 +10,27 @@ function build_cascade_sw()
 %   Result: fsbb_cascade_sw.slx (script generated, do not hand-edit).
 %   Run fsbb_vref_auto first if it does not exist yet.
 
+if nargin < 1, mode = 'const'; end
 here = fileparts(mfilename('fullpath'));
 fcnDir = fullfile(here, 'fcn');
 src = fullfile(here, 'fsbb_vref_auto.slx');
-dst = fullfile(here, 'fsbb_cascade_sw.slx');
+if strcmp(mode, 'step'), name = 'fsbb_casc_step'; else, name = 'fsbb_cascade_sw'; end
+dst = fullfile(here, [name '.slx']);
 assert(isfile(src), 'fsbb_vref_auto.slx missing - run build_fsbb_auto first');
 copyfile(src, dst);
-if bdIsLoaded('fsbb_cascade_sw'), close_system('fsbb_cascade_sw', 0); end
-m = 'fsbb_cascade_sw';
+if bdIsLoaded(name), close_system(name, 0); end
+m = name;
 load_system(dst);
 
 % ------------------------------------------------ Vref -> split -> stage 1
 ph = get_param([m '/vref'], 'PortHandles');
 lh = get_param(ph.Outport(1), 'Line');
 if lh > 0, delete_line(lh); end
+if strcmp(mode, 'step')
+    delete_block([m '/vref']);
+    add_block('simulink/Sources/From Workspace', [m '/vref'], ...
+        'VariableName', 'vref_ts', 'SampleTime', '0', 'Position', [60 320 120 350]);
+end
 add_block('simulink/User-Defined Functions/MATLAB Function', [m '/VrefSplit'], ...
     'Position', [60 300 170 380]);
 set_mfcn_code([m '/VrefSplit'], fileread(fullfile(fcnDir, 'VrefSplit.m')));

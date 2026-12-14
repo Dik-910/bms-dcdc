@@ -142,6 +142,14 @@ probe_casc_sw        % 60/24/12/5/3.3 V 五点，出 out/casc_sw_*.png + csv
 二级 Buck 自动接管（回差 11.5/12.5 V），无需改任何开关。波形逐图说明见
 `docs/仿真验证报告_开关级级联.docx`。
 
+两个开关级模型的分工：
+
+- `fsbb_vref_auto.slx`：**单级** FSBB（12–60 V），验证四开关拓扑与代码 PI/PWM；
+- `fsbb_cascade_sw.slx`：在单级基础上加**二级同步 Buck**（3.3/5 V），由
+  `build_cascade_sw.m` 生成，不要手改；两级切换逻辑都在代码里（VrefSplit）。
+
+动态切换验证：`probe_dyn`（12 → 5 → 3.3 V 阶跃，出 `out/casc_sw_step.png`）。
+
 ### 4. 上板固件自测（主机）
 
 ```bash
