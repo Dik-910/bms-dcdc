@@ -26,6 +26,7 @@ Rd   = 1.0;       % virtual resistance [ohm] for LC damping
 R2   = 3.3;       % load at the schematic [ohm]
 Rsum = 0.15;      % load-path conduction drop (2 FETs + L + shunt) [ohm]
 fc_i = 20000;     % shunt/INA240 filter corner [Hz]
+Iff  = 1.5;       % feed-forward fades out near the OCP trip [A]
 dmin = 0.02; dmax = 0.95;
 
 persistent tnext integ dhold over ioutf
@@ -75,7 +76,10 @@ end
 
 v1s = max(v1, 0.5);
 ioutf = ioutf + alpha * (iout - ioutf);   % 20 kHz sensor/INA240 filter
-dff = min(max((v2r + ioutf * Rsum) / v1s, dmin), dmax);   % load feed-forward
+% high-current soft limit: keep some feed-forward for ordinary load steps but
+% stop it from pushing the duty (and the peak current) up into the OCP trip
+ffw = 1 / (1 + max(ioutf, 0) / Iff);
+dff = min(max((v2r + ioutf * Rsum * ffw) / v1s, dmin), dmax);
 err = v2r - v2;
 
 integ = integ + Ki * err * Ts;
