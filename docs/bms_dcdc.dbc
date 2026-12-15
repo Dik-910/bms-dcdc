@@ -30,12 +30,12 @@ BO_ 419364880 DC_STS: 8 DCDC
  SG_ crc : 63|8@0+ (1,0) [0,255] "" BMS
 
 VAL_ 419364896 mode 0 "STOP" 1 "BUCK" 2 "BOOST" 3 "MIX" ;
-VAL_ 419364896 prot 0 "OV" 1 "UV" 2 "OC" 3 "OD" 4 "OT" 5 "UT" ;
 VAL_ 419364880 state 0 "INIT" 1 "READY" 2 "RUN" 3 "FAULT" ;
-VAL_ 419364880 fault 0 "OV" 1 "UV" 2 "OC" 3 "OT" 4 "DRV" 5 "CAN" ;
 
-CM_ BO_ 419364896 "BMS -> DCDC, 100 ms, checksum CRC-8/SAE-J1850 over bytes 0..6";
-CM_ BO_ 419364880 "DCDC -> BMS, 100 ms, checksum CRC-8/SAE-J1850 over bytes 0..6";
+CM_ BO_ 419364896 "BMS -> DCDC, 100 ms, CRC-8/SAE-J1850 over bytes 0..6 (CRC in byte 7)";
+CM_ BO_ 419364880 "DCDC -> BMS, 100 ms, CRC-8/SAE-J1850 over bytes 0..6 (CRC in byte 7)";
 CM_ SG_ 419364896 mode "mode is chosen from Vref/Vbat ratio, not charge direction";
+CM_ SG_ 419364896 prot "bit0=OV, bit1=UV, bit2=OC, bit3=OD, bit4=OT, bit5=UT";
 CM_ SG_ 419364896 alive "increments every frame; receiver watches it move";
+CM_ SG_ 419364880 fault "bit0=HB_LOST, bit1=OVP, bit2=OCP, bit3=OTP, bit4=DRV";
 CM_ SG_ 419364880 duty "duty_percent / 0.4, saturates at 102%";

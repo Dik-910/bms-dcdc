@@ -43,10 +43,10 @@ BMS 通过 CAN 下发电压/电流包络，DC-DC 在 12–60 V 全范围自动�
 bms-dcdc/
 ├── bms-node/                        BMS 从控节点固件（独立仓库，.gitignore）
 ├── docs/
-│   ├── can_protocol.md              BMS ↔ DC-DC 应用层协议（唯一真源）
-│   ├── bms_dcdc.dbc                 两条报文的 DBC（can-studio/PCAN-View 直接读）
-│   ├── 调参指南.md                   参数在哪个文件、怎么调 PI/PWM、升降压逻辑
-│   └── HANDOVER.md                  交接文档：现状、未完成项、环境问题
+│   ├── can_protocol.md              BMS ↔ DC-DC 应用层协议规范
+│   ├── bms_dcdc.dbc                 CAN 数据库文件（DBC），描述两条报文
+│   ├── 调参指南.md                   参数位置、PI/PWM 整定与模式切换说明
+│   └── 仿真验证报告_开关级级联.docx   开关级/级联仿真验证报告
 ├── tools/
 │   ├── can_codec.py                 协议编解码基准实现
 │   ├── check_protocol.py            跨语言逐字节核对
@@ -92,7 +92,7 @@ bms-dcdc/
 
 ```
 
-`refs/`（参考工程）与 `bms-node/` 不随仓库分发，获取方式见 `docs/HANDOVER.md`。
+`refs/`（参考工程）与 `bms-node/` 为本地参考资料，不随仓库分发。
 
 ---
 
@@ -258,7 +258,7 @@ python tools/bms_sim.py --interface socketcan --channel vcan0 --profile 60:1,24:
 总线上的 `0x18FF0020`/`0x18FF0010` 就会显示成物理量而不是十六进制。
 
 can-studio 本身是 UDS 诊断上位机（`link.py` 只有 SocketCAN + 假链路），
-它的「报文监视」页正好补上我们缺的**总线观测**；但它没有「周期发 DC_CMD」
+它的「报文监视」页可提供**总线观测**能力；但它没有「周期发 DC_CMD」
 的应用层，所以 BMS 模拟放在本仓库的 `tools/bms_sim.py`，两边用同一个 DBC。
 
 ---

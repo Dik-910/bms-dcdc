@@ -49,3 +49,6 @@ __pycache__/
 # ---- 临时日志与大体积原始记录 ----
 /simulink/*.log
 /simulink/out/casc_sw_vstep.csv
+
+# ---- 本地交接文档，不入库 ----
+/docs/HANDOVER.md
