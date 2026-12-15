@@ -1,7 +1,7 @@
 function [d2, mode2] = BuckCtrl(v1, v2, v2r, en, t, iL2, iout) %#codegen
 %BuckCtrl  Second-stage synchronous buck regulator (12 V -> 5/3.3 V).
 %
-%   Runs only when en = 1 (Vref <= 11.5 V, see VrefSplit); otherwise d2 = 0
+%   Runs only when en = 1 (Vref < 5.5 V, see VrefSplit); otherwise d2 = 0
 %   and both buck gates are held off.
 %
 %   The buck LC (L2 = 22 uH, C2 = 330 uF, Q ~= 7 with a 3.3 ohm load) rings at

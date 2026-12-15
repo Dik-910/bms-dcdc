@@ -19,8 +19,11 @@ H    = 3;           % hysteresis band around Vin [V]
 Kp   = 0.0005;
 Ki   = 8;           % buck integral gain (boost uses KiB: RHP zero)
 KiB  = 6.0;         % boost integral gain
-Kdamp = 0.10;      % inductor-current damping [1/A]: virtual series R = Kdamp*Vin
-                   %   output LC has Q~40 at 1.07 kHz, PI alone leaves it ringing
+Kdamp = 0.05;      % inductor-current damping [1/A]: virtual series R = Kdamp*Vin
+                   %   output LC has Q~40 at 1.07 kHz, PI alone leaves it ringing.
+                   %   0.10 (4.8 ohm) left only ~0.1 duty headroom at 10 V/3 A and
+                   %   produced an 81 mV low-frequency oscillation; 0.05 (2.4 ohm)
+                   %   still damps the LC while keeping headroom.
 Ts   = 1e-6;        % regulator grid
 slew = 20e6;        % soft-start ramp [V/s]
 dmin = 0.02; dmax = 0.98;

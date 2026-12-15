@@ -15,7 +15,7 @@
 | 参考仓库下载 | ✅ 完成 | 5 个仓库在 `refs/`，**未纳入版本库**（第三方代码） |
 | GitHub 仓库 | ✅ 已建并推送 | 历史已清洗，`bms-dcdc.txt` 已从所有提交中移除 |
 | **开关级模型（FSBB.slx 底座）** | ✅ 完成并验证 | `fsbb_vref_auto.slx`：代码化 PI/PWM，Vref 60→24→12→42→60 V 自动切模式，误差 ≤1.4%，Buck 12 V 误差 −0.09% |
-| **开关级级联（+二级 Buck）** | ✅ 完成并验证 | `fsbb_cascade_sw.slx`：3.3/5 V 由 12 V 中间母线二次降压，纹波 10–30 mV；短路 3.59 A 限流、负载跳变 70 mV/0.70 ms（10 mΩ+INA240 前馈，1.5 A 软限幅）、60→3.3 V 大信号均通过 |
+| **开关级级联（+二级 Buck）** | ✅ 完成并验证 | `fsbb_cascade_sw.slx`：3.3/5 V 由 12 V 中间母线二次降压，纹波 19–31 mV；6–11 V 由 FSBB 直出（Kdamp=0.05，7–8 mV）；短路 3.56 A、负载跳变 83 mV/0.68 ms、60→3.3 V 大信号（V1 最低 6.56 V）均通过 |
 | bms-node 固件侧 CAN 代码 | ❌ 未开始 | 协议只在仿真侧实现；C 控制律已用 MinGW gcc 做主机验证 |
 | 硬件在环（HIL） | ❌ 未开始 | — |
 
@@ -113,10 +113,11 @@
 | 5 V | 5.018 V | +0.4% | 0.102 |
 | 3.3 V | 3.643 V | +10.4% | 0.060 |
 
-所以 `fcn/VrefSplit.m` 按 11.5/12.5 V 滞环拆目标：低目标时 FSBB 只稳 12 V
-中间总线，二级 Buck（平均模型静态增益 `v2=d2·v1`，前馈 `d2=vref2/max(v1,0.5)`
-限幅 [0.02, 0.95]，3.3 Ω 负载）再出 5/3.3 V。场景 E 验证跟踪无静差。
-真实二级 Buck 需要自己的电压环，见 README「已知限制」。
+所以 `fcn/VrefSplit.m` 只把 **5.5 V 以下** 拆到二级（滞环 5.5/6.5 V）：FSBB 稳 12 V
+中间总线，二级 Buck 再出 5/3.3 V。**6–11 V 仍由 FSBB 直出**（Kdamp=0.05）；
+9–11 V 若走 12 V 母线需要 d2=0.75–0.92，没有调节/限流余量。平均值模型里二级 Buck
+用静态增益 `v2=d2·v1`、前馈 `d2=vref2/max(v1,0.5)`、限幅 [0.02, 0.95]；真实二级 Buck
+有自己的电压环。场景 E 的 5/3.5 V 仍走二级，验证跟踪无静差。
 
 **注意**：早期协议把"充电=BUCK、放电=BOOST"当模式判据，这是错的。42 V 电池挂
 60 V 母线，充放电都是 BOOST；要 24 V/12 V 母线就必须 BUCK。功率方向和电压比是两件事。
@@ -124,25 +125,34 @@
 
 ### 2.3.2 开关级级联模型（2026-12-14）
 
-`simulink/fsbb_cascade_sw.slx`（`build_cascade_sw.m` 从 `fsbb_vref_auto.slx` 生成）在
-FSBB 后级串了一个同步 Buck：Q5/Q6（Ron 0.1 Ω）、L2 = 22 µH、C2 = 100 µF、负载 3.3 Ω，
+`simulink/fsbb_cascade_sw.slx`（`build_cascade_sw.m` 生成后已手工排版）在 FSBB 后级
+串了一个同步 Buck：Q5/Q6（Ron 0.1 Ω）、L2 = 22 µH、C2 = 100 µF（ESR 0.01 Ω）、负载 3.3 Ω，
 `BuckCtrl.m` 用前馈 + 慢 PI + **电感电流虚拟电阻阻尼**（Rd = 1.0 Ω），`GateGenBuck.m`
-产生互补门极（200 ns 死区）。
+产生互补门极（200 ns 死区）。负载回流串 10 mΩ `Rshunt` 测 `iout` 做前馈（不是限流，
+限流看 iL2）。直出/级联切换用 `VrefSplit.m`（6.5/5.5 V 滞环），直出旁路用
+`BypassGate.m` + `Bypass` 断路器（>12.5 V 或走二级时打开，直出→直出保持闭合）。
 
-实测（48 V 输入、150 kHz、40 ms、最后 3 ms 取窗）：
+实测（48 V 输入、150 kHz、40 ms、最后 3 ms 取窗，Kdamp=0.05）：
 
-| Vref | V1 中间母线 | V2 负载 | V2 纹波 | d2 |
-|---|---|---|---|---|
-| 60 V | 60.02 V | —（Buck 关） | — | 0 |
-| 24 V | 24.01 V | —（Buck 关） | — | 0 |
-| 12 V | 12.00 V | —（Buck 关） | — | 0 |
-| 5 V | 12.00 V | 5.00 V | 40 mV | 0.438 |
-| 3.3 V | 12.00 V | 3.30 V | 40 mV | 0.282 |
+| Vref | V1 中间母线 | V1 纹波 | V2 负载 | V2 纹波 | d2 |
+|---|---|---|---|---|---|
+| 60 V | 60.01 V | 57 mV | —（直出，旁路开） | — | 0 |
+| 24 V | 24.00 V | 13 mV | —（直出，旁路开） | — | 0 |
+| 12 V | 12.00 V | 8 mV | 12.00 V | 7 mV | 0 |
+| 11 V | 11.00 V | 6 mV | 11.00 V | 6 mV | 0 |
+| 10 V | 10.00 V | 8 mV | 10.00 V | 8 mV | 0 |
+| 9 V | 9.00 V | 7 mV | 9.00 V | 7 mV | 0 |
+| 6 V | 6.00 V | 4 mV | 6.00 V | 4 mV | 0 |
+| 5 V | 11.99 V | 63 mV | 5.00 V | 31 mV | 0.438 |
+| 3.3 V | 11.99 V | 40 mV | 3.30 V | 19 mV | 0.282 |
 
 关键教训：只做前馈时二级 LC（3.3 kHz、Q≈7）谐振把 V2 纹波放大到 0.6 V p-p；加
-`Rd·(iL2 − V2/R2)/V1` 后压到 40 mV。验证脚本 `probe_casc_sw.m`；动态切换用 `probe_dyn.m`（12→5→3.3 V 阶跃，V1 恒
-11.98 V，V2 依次 0 → 5.00 → 3.30 V）。波形逐图说明见
-`docs/仿真验证报告_开关级级联.docx`。
+`Rd·(iL2 − iout)/V1` 后压到 19–31 mV。9–11 V 不稳定的根因是第一级虚拟阻尼
+`Kdamp·Vin` 占掉大量占空比余量：Kdamp=0.10（4.8 Ω）时 10 V 直出只剩约 0.1 余量，
+输出跌到 8 V 附近低频摆动；改成 Kdamp=0.05（2.4 Ω）后 6–11 V 直出纹波 4–8 mV。
+曾试 AC-only 阻尼（100 Hz 高通）反而使 11/9/6/8 V 变成 126–252 mV，已回退。
+验证脚本 `probe_casc_sw.m`、`probe_vhigh.m`、`probe_casc_vstep.m`（12→9→6→5→3.3→10 V）。
+波形逐图说明见 `docs/仿真验证报告_开关级级联.docx`。
 
 模型可读性：新增 `Scope_V1V2`（蓝 V1 中间母线 / 红 V2 负载）和 `Disp_V2`，左边
 `vref` 常数块改目标电压；布局已整理成左侧控制、右侧功率级。注意 Vref=3.3 时 V1 显示
@@ -152,12 +162,15 @@ FSBB 后级串了一个同步 Buck：Q5/Q6（Ron 0.1 Ω）、L2 = 22 µH、C2 = 
 
 | 实验 | 脚本 | 结果 |
 |---|---|---|
-| 短路/过流 | `probe_ocp.m` | 0.33 Ω 时 iL2 峰值 3.59 A、平均 2.58 A（滞环 3.0/2.0 A），V2 跌到 0.92 V |
-| 负载跳变 | `probe_load2.m` | 1 A→2 A（3.3→1.65 Ω @30 ms）：跌落 70 mV，0.70 ms 恢复（Kp 0.1/Ki 600 + 330 uF + 负载电流前馈） |
-| 大信号阶跃 | `probe_bigstep.m` | 60→3.3 V：V1 瞬时最低 4.53 V，V2 峰值 3.47 V，30 ms 后稳在 3.30 V |
+| 短路/过流 | `probe_ocp.m` | 0.33 Ω 时 iL2 峰值 3.56 A、平均 2.58 A（滞环 3.0/2.0 A），V2 跌到 0.91 V |
+| 负载跳变 | `probe_load2.m` | 1 A→2 A（3.3→1.65 Ω @30 ms）：跌落 83 mV，0.68 ms 恢复，V1 最低 11.247 V；iL2 峰值 3.02 A（贴近 3.0 A 保护） |
+| 大信号阶跃 | `probe_bigstep.m` | 60→3.3 V：V1 瞬时最低 6.56 V，V2 峰值 3.47 V，iL2 峰值 3.55 A，30 ms 后稳在 3.30 V |
 
 过流保护实现：`BuckCtrl.m` 内滞环（`iL2>3.0 A` 关双管、`<2.0 A` 恢复），`mode2=2` 可观测。
-教训：改 `fcn/*.m` 后必须重跑 `build_cascade_sw`（模型里是代码副本），否则改动不生效。
+教训：改 `fcn/*.m` 后必须同步进模型（模型里是代码副本）。模型已手工排版后，用
+`sync_model_code` 把代码写回 MATLAB Function 块（不动布局）；`build_cascade_sw` 默认
+拒绝覆盖 `fsbb_cascade_sw.slx`，需要时显式 `build_cascade_sw('force')`，实验变体用
+`build_cascade_sw('step')/('load')`。
 
 ### 2.4 仓库
 
@@ -300,10 +313,10 @@ ent = re.compile(r'&#(?:x[aA]|10|13);|&#[xX][dD];')
 改法是给占空比加一条电感电流反馈：
 
 ```
-d = d_ff + Kp*e + integ - Kdamp*ilf       ilf = 40 kHz LPF(iL), Kdamp = 0.10 /A
+d = d_ff + Kp*e + integ - Kdamp*ilf       ilf = 40 kHz LPF(iL), Kdamp = 0.05 /A
 ```
 
-等效于在输出 LC 上串 `R = Kdamp*Vin ≈ 4.8 Ω` 的虚拟电阻，把 Q 压到个位数；
+等效于在输出 LC 上串 `R = Kdamp*Vin ≈ 2.4 Ω` 的虚拟电阻，把 Q 压到个位数；\n（Kdamp 原为 0.10/4.8 Ω；0.10 时 10 V 直出占空比余量不足会低频摆动，故改为 0.05。）
 `ilf` 先滤掉 150 kHz 开关纹波（不过滤时阻尼项把开关纹波也放大进占空比，42/60 V 更差）；
 DC 误差仍由
 积分器消掉（所以积分限幅必须给够，否则 42/60 V 会掉 3~8%）。同一工况下稳态峰峰值
@@ -404,9 +417,14 @@ bms-dcdc/
 │   ├── build_fsbb_auto.m         复制 FSBB.slx → 用代码块替换 PI/PWM
 │   ├── probe_steps.m             Vref 阶梯 60→24→12→42→60 V 验证
 │   ├── probe_vrefs.m             稳态扫描 Vref ∈ {60,42,24,12} V
-│   ├── fsbb_cascade_sw.slx       开关级级联：FSBB + 二级同步 Buck（脚本生成）
-│   ├── build_cascade_sw.m        生成 fsbb_cascade_sw / fsbb_casc_step / fsbb_casc_load
+│   ├── fsbb_cascade_sw.slx       开关级级联：FSBB + 二级 Buck + 直出旁路（已手工排版）
+│   ├── fsbb_casc_step.slx        实验变体：Vref 多段阶跃
+│   ├── fsbb_casc_load.slx        实验变体：负载跳变
+│   ├── build_cascade_sw.m        生成级联/实验变体（默认不覆盖手工模型）
+│   ├── sync_model_code.m         fcn/*.m → 现有模型 MATLAB Function（不动布局）
 │   ├── probe_casc_sw.m           级联五点 60/24/12/5/3.3 V + 带标注波形
+│   ├── probe_vhigh.m             6–11 V 直出纹波
+│   ├── probe_casc_vstep.m        12→9→6→5→3.3→10 V 自动切换
 │   ├── probe_ocp.m               短路/过流（0.33 Ω，滞环 3 A 限流）
 │   ├── probe_load2.m             负载跳变 1 A→2 A（断路器并 3.3 Ω）
 │   ├── probe_bigstep.m           60 V→3.3 V 大信号阶跃
@@ -421,7 +439,8 @@ bms-dcdc/
 │   │   ├── CanRxSts.m            BMS 侧状态帧解析 + alive 超时
 │   │   ├── Supervisor.m          Vref→模式 + PI + 前馈（开关级）
 │   │   ├── GateGenFSBB.m         四路门极 + 200 ns 死区（开关级）
-│   │   ├── VrefSplit.m           级联切换：≥12.5 直出 / ≤11.5 走二级（回差）
+│   │   ├── VrefSplit.m           级联切换：>6.5 直出 / <5.5 走二级（滞环）
+│   │   ├── BypassGate.m          直出旁路状态机（>12.5 V/级联时打开）
 │   │   ├── BuckCtrl.m            二级 Buck：前馈 + 慢 PI + iL2 阻尼 + 3 A 滞环限流
 │   │   ├── GateGenBuck.m         二级同步 Buck 互补门极 + 200 ns 死区
 │   │   └── PICtrl.m              PI（备用纯函数路径）

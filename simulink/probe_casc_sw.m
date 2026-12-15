@@ -85,7 +85,7 @@ yyaxis left; plot(r.t*1e3, r.d1, 'b'); ylabel('d_1 (FSBB)');
 yyaxis right; plot(r.t*1e3, r.d2, 'r'); ylabel('d_2 (Buck)');
 grid on; xlim([0 40]); xlabel('时间 t / ms');
 legend({'FSBB 占空比 d_1', '二级 Buck 占空比 d_2'}, 'Location', 'east');
-title('(b) 两级占空比：d_2 = 0 表示二级 Buck 关断（Vref ≥ 12.5 V）', 'FontSize', fs);
+title('(b) 两级占空比：d_2 = 0 表示二级 Buck 关断（直出，Vref > 6.5 V）', 'FontSize', fs);
 % (c) inductor currents
 subplot(4, 1, 3);
 plot(r.t*1e3, r.iL1, 'b'); hold on; plot(r.t*1e3, r.iL2, 'r'); grid on;
@@ -119,7 +119,7 @@ subplot(3, 1, 2);
 plot(r.t*1e3, r.d1, 'b'); hold on; plot(r.t*1e3, r.d2, 'r'); grid on;
 xlim([0 40]); xlabel('时间 t / ms'); ylabel('占空比');
 legend({'d_1', 'd_2'}, 'Location', 'east');
-title('(b) 占空比：Vref 跌破 11.5 V 时二级 Buck 接管（d_2 从 0 起调）', 'FontSize', 10);
+title('(b) 占空比：Vref 跌破 5.5 V 时二级 Buck 接管（d_2 从 0 起调）', 'FontSize', 10);
 subplot(3, 1, 3);
 k = r.ts >= 34e-3 & r.ts <= 36e-3;
 plot(r.ts(k)*1e3, r.S(k, 1) + 3, 'b'); hold on; plot(r.ts(k)*1e3, r.S(k, 2) + 2, 'g');

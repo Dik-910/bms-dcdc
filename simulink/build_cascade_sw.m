@@ -4,10 +4,14 @@ function build_cascade_sw(mode)
 %   Starts from fsbb_vref_auto.slx (FSBB.slx + code PI/PWM, user layout) and
 %   adds a synchronous buck fed from the FSBB output:
 %
-%       vref >= 12.5 V : FSBB tracks vref, buck gates off  (direct)
-%       vref <  11.5 V : FSBB regulates 12 V, buck 12->5/3.3 V (cascade)
+%       vref >  6.5 V : FSBB tracks vref directly, buck off (bypass closed
+%                       for vref <= 12.5 V so the 3.3 ohm bench load is fed)
+%       vref <  5.5 V : FSBB regulates 12 V, buck 12->5/3.3 V (cascade)
 %
-%   Result: fsbb_cascade_sw.slx (script generated, do not hand-edit).
+%   Result: fsbb_cascade_sw.slx / fsbb_casc_step.slx / fsbb_casc_load.slx.
+%   fsbb_cascade_sw.slx has been hand-arranged: build_cascade_sw without an
+%   argument refuses to overwrite it; use 'force' to rebuild from scratch or
+%   'step'/'load' for the experimental variants.
 %   Run fsbb_vref_auto first if it does not exist yet.
 
 if nargin < 1, mode = 'const'; end
@@ -16,7 +20,15 @@ fcnDir = fullfile(here, 'fcn');
 src = fullfile(here, 'fsbb_vref_auto.slx');
 if strcmp(mode, 'step'), name = 'fsbb_casc_step';
 elseif strcmp(mode, 'load'), name = 'fsbb_casc_load';
-else, name = 'fsbb_cascade_sw'; end
+elseif strcmp(mode, 'force'), name = 'fsbb_cascade_sw';
+else
+    % fsbb_cascade_sw.slx was hand-arranged by the user: never overwrite it
+    % silently.  Its code-only blocks are updated in place by
+    % sync_model_code('fsbb_cascade_sw').
+    error(['build_cascade_sw: refusing to overwrite hand-arranged fsbb_cascade_sw.slx. ' ...
+           'Use build_cascade_sw(''step'')/(''load'') for test variants, ' ...
+           'or build_cascade_sw(''force'') to regenerate from scratch.']);
+end
 dst = fullfile(here, [name '.slx']);
 assert(isfile(src), 'fsbb_vref_auto.slx missing - run build_fsbb_auto first');
 copyfile(src, dst);
@@ -31,7 +43,9 @@ if lh > 0, delete_line(lh); end
 if strcmp(mode, 'step')
     delete_block([m '/vref']);
     add_block('simulink/Sources/From Workspace', [m '/vref'], ...
-        'VariableName', 'vref_ts', 'SampleTime', '0', 'Position', [60 320 120 350]);
+        'VariableName', 'vref_ts', 'SampleTime', '0', 'Interpolate', 'off', ...
+        'OutputAfterFinalValue', 'Holding final value', ...
+        'Position', [60 320 120 350]);
 end
 add_block('simulink/User-Defined Functions/MATLAB Function', [m '/VrefSplit'], ...
     'Position', [60 300 170 380]);
@@ -146,6 +160,21 @@ add_line(m, 'Clock3/1', 'GateGenBuck/1', 'autorouting', 'on');
 
 add_line(m, 'GateGenBuck/1', 'Q5/1', 'autorouting', 'on');
 add_line(m, 'GateGenBuck/2', 'Q6/1', 'autorouting', 'on');
+% output bypass relay: direct mode feeds the load node V2 from V1
+add_block('powerlib/Elements/Breaker', [m '/Bypass'], ...
+    'External', 'on', 'BreakerResistance', '0.001', 'Position', [1400 780 1450 830]);
+add_block('simulink/User-Defined Functions/MATLAB Function', [m '/BypassGate'], ...
+    'Position', [1400 800 1500 880]);
+charts = sfroot().find('-isa', 'Stateflow.EMChart', 'Path', [m '/BypassGate']);
+charts(1).Script = fileread(fullfile(fcnDir, 'BypassGate.m'));
+add_block('simulink/Signal Routing/From', [m '/F_vref3'], 'GotoTag', 'VREFG', ...
+    'Position', [1300 800 1330 820]);
+add_line(m, 'F_vref3/1', 'BypassGate/1', 'autorouting', 'on');
+add_line(m, 'F_en2/1', 'BypassGate/2', 'autorouting', 'on');
+add_line(m, 'F_Vo/1', 'BypassGate/3', 'autorouting', 'on');
+add_line(m, 'BypassGate/1', 'Bypass/1', 'autorouting', 'on');
+add_line(m, 'Bypass/LConn1', 'Q5/LConn1', 'autorouting', 'on');
+add_line(m, 'Bypass/RConn1', 'C2/LConn1', 'autorouting', 'on');
 add_block('simulink/Sinks/Terminator', [m '/Term_Q5m'], 'Position', [1060 600 1080 620]);
 add_block('simulink/Sinks/Terminator', [m '/Term_Q6m'], 'Position', [1060 780 1080 800]);
 add_line(m, 'Q5/1', 'Term_Q5m/1', 'autorouting', 'on');
@@ -252,9 +281,9 @@ catch
 end
 
 notes = { ...
- '① 目标电压：改左侧 vref 常数块（12–60 V），点 Run', [880 250];
+ '① 目标电压：改左侧 vref 常数块（3.3–60 V），点 Run', [880 250];
  '② V1 = FSBB 输出（中间母线）', [880 470];
- '   Vref ≥ 12.5 V：第一级直接输出 Vref；Vref ≤ 11.5 V：第一级固定 12 V', [880 500];
+ '   直出/级联：Vref > 6.5 V 第一级直出；Vref < 5.5 V 第一级稳 12 V + 二级 Buck', [880 500];
  '③ V2 = 二级 Buck 输出（5 V / 3.3 V）→ 看右侧 Scope_V1V2（红色）与 Disp_V2', [1760 240];
  '二级 Buck 功率级：Q5/Q6、L2=22 uH、C2=100 uF、Rload=3.3 Ω', [1300 1050]};
 for i = 1:size(notes, 1)

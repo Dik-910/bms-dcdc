@@ -17,7 +17,7 @@ void fsbb_ctrl_init(fsbb_ctrl_t *c)
     c->Kp = 0.001;
     c->Ki = 8.0;
     c->KiB = 6.0;
-    c->Kdamp = 0.10;
+    c->Kdamp = 0.05;
     c->fc_i = 40000.0;
     c->alpha_i = 1.0 - exp(-2.0 * 3.14159265358979323846 * c->fc_i * c->Ts);
     c->ilf = 0.0;

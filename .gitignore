@@ -45,3 +45,7 @@ __pycache__/
 
 # ---- 固件构建产物 ----
 /firmware/build/
+
+# ---- 临时日志与大体积原始记录 ----
+/simulink/*.log
+/simulink/out/casc_sw_vstep.csv

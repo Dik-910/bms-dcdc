@@ -21,7 +21,7 @@ void fsbb_ctrl_init(fsbb_ctrl_t *c, double vin_nom)
     c->Kp = 0.0005;
     c->Ki = 8.0;
     c->KiB = 6.0;
-    c->Kdamp = 0.10;
+    c->Kdamp = 0.05;
     c->fc_i = 40000.0;
     c->Ts = 1e-6;
     c->Tsw = 1.0 / 150e3;
