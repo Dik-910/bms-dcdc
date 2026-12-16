@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and run firmware host tests (single-stage + cascade)
+        run: make -C firmware test
+
+      - name: Build and run C control-law host test
+        run: |
+          gcc -O2 -std=c99 -Wall -Wextra \
+            -o "$RUNNER_TEMP/fsbb_ctrl_test" \
+            tools/fsbb_ctrl_test.c simulink/csrc/fsbb_ctrl.c \
+            -Isimulink/csrc -lm
+          "$RUNNER_TEMP/fsbb_ctrl_test"
+
+      - name: Protocol frame check
+        run: python3 tools/check_protocol.py simulink/out/frames.txt
+
+      - name: Upload host test outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: host-test-outputs
+          path: firmware/build/*.csv
+          if-no-files-found: ignore

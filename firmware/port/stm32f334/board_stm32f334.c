@@ -34,9 +34,10 @@ static CAN_HandleTypeDef   hcan;
 static TIM_HandleTypeDef   htim6;
 static DMA_HandleTypeDef   hdma_adc1;
 
-static volatile uint16_t adc_raw[3];        /* VIN, VOUT, IL */
+static volatile uint16_t adc_raw[6];        /* VIN, VOUT, IL, V2, IL2, IOUT */
 static volatile int      pwm_mode;
-static volatile uint32_t pwm_cmp_a, pwm_cmp_b;
+static volatile int      pwm_mode2;
+static volatile uint32_t pwm_cmp_a, pwm_cmp_b, pwm_cmp_c;
 
 static can_frame_t rxq[16];
 static volatile uint8_t rx_head, rx_tail;
@@ -79,22 +80,37 @@ static void gpio_init(void)
     g.Alternate = PWM_GPIO_AF;
     HAL_GPIO_Init(PWM_GPIO_PORT, &g);
 
+    /* Second-stage buck HRTIM outputs (TC1/TC2, AF13) */
+    g.Pin = PWM2_HS_PIN | PWM2_LS_PIN;
+    g.Mode = GPIO_MODE_AF_PP;
+    g.Alternate = PWM2_GPIO_AF;
+    HAL_GPIO_Init(PWM2_GPIO_PORT, &g);
+
     /* CAN (AF9) */
     g.Pin = CAN_RX_PIN | CAN_TX_PIN;
     g.Mode = GPIO_MODE_AF_PP;
     g.Alternate = CAN_GPIO_AF;
     HAL_GPIO_Init(CAN_GPIO_PORT, &g);
 
-    /* status LED */
-    g.Pin = LED_PIN;
+    /* status LED and output bypass relay */
+    g.Pin = LED_PIN | BYPASS_RELAY_PIN;
     g.Mode = GPIO_MODE_OUTPUT_PP;
     g.Pull = GPIO_NOPULL;
     g.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(LED_PORT, &g);
     HAL_GPIO_WritePin(LED_PORT, LED_PIN, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(BYPASS_RELAY_PORT, BYPASS_RELAY_PIN, GPIO_PIN_RESET);
+
+    /* ADC inputs: PA0..PA3 (VIN, VOUT, IL, V2), PB0/PB1 (iL2, iout) */
+    g.Pin = ADC_IN_A_PINS;
+    g.Mode = GPIO_MODE_ANALOG;
+    g.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOA, &g);
+    g.Pin = ADC_IN_B_PINS;
+    HAL_GPIO_Init(GPIOB, &g);
 }
 
-/* ---- ADC: 3 channels, DMA circular -------------------------------------- */
+/* ---- ADC: 6 channels, DMA circular -------------------------------------- */
 static void adc_init(void)
 {
     ADC_ChannelConfTypeDef ch = {0};
@@ -110,7 +126,7 @@ static void adc_init(void)
     hadc1.Init.DiscontinuousConvMode = DISABLE;
     hadc1.Init.ExternalTrigConv = ADC_SOFTWARE_START;
     hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
-    hadc1.Init.NbrOfConversion = 3;
+    hadc1.Init.NbrOfConversion = 6;
     hadc1.Init.DMAContinuousRequests = ENABLE;
     hadc1.Init.EOCSelection = ADC_EOC_SEQ_CONV;
     if (HAL_ADC_Init(&hadc1) != HAL_OK) Error_Handler();
@@ -120,6 +136,12 @@ static void adc_init(void)
     ch.Channel = ADC_CH_VOUT; ch.Rank = ADC_REGULAR_RANK_2; ch.SamplingTime = ADC_SAMPLETIME_71CYCLES_5;
     HAL_ADC_ConfigChannel(&hadc1, &ch);
     ch.Channel = ADC_CH_IL;   ch.Rank = ADC_REGULAR_RANK_3; ch.SamplingTime = ADC_SAMPLETIME_7CYCLES_5;
+    HAL_ADC_ConfigChannel(&hadc1, &ch);
+    ch.Channel = ADC_CH_V2;   ch.Rank = ADC_REGULAR_RANK_4; ch.SamplingTime = ADC_SAMPLETIME_7CYCLES_5;
+    HAL_ADC_ConfigChannel(&hadc1, &ch);
+    ch.Channel = ADC_CH_IL2;  ch.Rank = ADC_REGULAR_RANK_5; ch.SamplingTime = ADC_SAMPLETIME_7CYCLES_5;
+    HAL_ADC_ConfigChannel(&hadc1, &ch);
+    ch.Channel = ADC_CH_IOUT; ch.Rank = ADC_REGULAR_RANK_6; ch.SamplingTime = ADC_SAMPLETIME_7CYCLES_5;
     HAL_ADC_ConfigChannel(&hadc1, &ch);
 
     hdma_adc1.Instance = DMA1_Channel1;
@@ -133,7 +155,7 @@ static void adc_init(void)
     HAL_DMA_Init(&hdma_adc1);
     __HAL_LINKDMA(&hadc1, DMA_Handle, hdma_adc1);
 
-    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_raw, 3);
+    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_raw, 6);
 }
 
 /* ---- HRTIM: 150 kHz complementary legs with dead time ------------------- */
@@ -159,12 +181,19 @@ static void hrtim_init(void)
     tb.Mode = HRTIM_MODE_CONTINUOUS;
     HAL_HRTIM_TimeBaseConfig(&hhrtim, HRTIM_TIMERINDEX_TIMER_A, &tb);
     HAL_HRTIM_TimeBaseConfig(&hhrtim, HRTIM_TIMERINDEX_TIMER_B, &tb);
+    HAL_HRTIM_TimeBaseConfig(&hhrtim, HRTIM_TIMERINDEX_TIMER_C, &tb);
 
-    /* outputs: high side set at period, reset on CMP1; low side opposite */
-    for (i = 0; i < 2; ++i) {
-        uint32_t t = (i == 0) ? HRTIM_TIMERINDEX_TIMER_A : HRTIM_TIMERINDEX_TIMER_B;
-        uint32_t out_hi = (i == 0) ? HRTIM_OUTPUT_TA1 : HRTIM_OUTPUT_TB1;
-        uint32_t out_lo = (i == 0) ? HRTIM_OUTPUT_TA2 : HRTIM_OUTPUT_TB2;
+    /* outputs: high side set at period, reset on CMP1; low side opposite.
+     * A/B are the FSBB legs, C is the second-stage buck. */
+    for (i = 0; i < 3; ++i) {
+        uint32_t t, out_hi, out_lo;
+        if (i == 0) {
+            t = HRTIM_TIMERINDEX_TIMER_A; out_hi = HRTIM_OUTPUT_TA1; out_lo = HRTIM_OUTPUT_TA2;
+        } else if (i == 1) {
+            t = HRTIM_TIMERINDEX_TIMER_B; out_hi = HRTIM_OUTPUT_TB1; out_lo = HRTIM_OUTPUT_TB2;
+        } else {
+            t = HRTIM_TIMERINDEX_TIMER_C; out_hi = HRTIM_OUTPUT_TC1; out_lo = HRTIM_OUTPUT_TC2;
+        }
 
         tcfg.Mode = HRTIM_MODE_CONTINUOUS;
         tcfg.DACTrigger = HRTIM_DACTRIG_NONE;
@@ -270,11 +299,15 @@ void board_init(void)
     can_init();
     tim6_init();
 
-    HAL_HRTIM_WaveformOutputStart(&hhrtim,
-        HRTIM_OUTPUT_TA1 | HRTIM_OUTPUT_TA2 | HRTIM_OUTPUT_TB1 | HRTIM_OUTPUT_TB2);
+    /* Start the counters but keep ALL gate outputs off until the controller
+     * requests a mode; the relay starts open. */
+    HAL_HRTIM_WaveformOutputStop(&hhrtim,
+        HRTIM_OUTPUT_TA1 | HRTIM_OUTPUT_TA2 | HRTIM_OUTPUT_TB1 | HRTIM_OUTPUT_TB2 |
+        HRTIM_OUTPUT_TC1 | HRTIM_OUTPUT_TC2);
     HAL_HRTIM_WaveformCounterStart(&hhrtim,
-        HRTIM_TIMERID_TIMER_A | HRTIM_TIMERID_TIMER_B);
+        HRTIM_TIMERID_TIMER_A | HRTIM_TIMERID_TIMER_B | HRTIM_TIMERID_TIMER_C);
     pwm_mode = 0;
+    pwm_mode2 = 0;
 }
 
 uint32_t board_now_ms(void) { return HAL_GetTick(); }
@@ -284,6 +317,49 @@ void board_measure(double *vin, double *vout, double *il)
     *vin  = (double)adc_raw[0] * ADC_V_PER_LSB_VIN;
     *vout = (double)adc_raw[1] * ADC_V_PER_LSB_VOUT;
     *il   = (double)adc_raw[2] * ADC_A_PER_LSB_IL;
+}
+
+void board_measure_all(board_meas_t *m)
+{
+    double raw;
+
+    m->vin  = (double)adc_raw[0] * ADC_V_PER_LSB_VIN;
+    m->v1   = (double)adc_raw[1] * ADC_V_PER_LSB_VOUT;
+    m->il1  = (double)adc_raw[2] * ADC_A_PER_LSB_IL;
+    m->v2   = (double)adc_raw[3] * ADC_V_PER_LSB_V2;
+
+    /* current sense is offset at 1.65 V (raw 2048);
+     * iL2 is bidirectional (synchronous buck), iout is clamped at zero */
+    m->il2 = ((double)adc_raw[4] - (double)ADC_IL2_ZERO_RAW) * ADC_A_PER_LSB_IL2;
+
+    raw = (double)adc_raw[5] - (double)ADC_IOUT_ZERO_RAW;
+    if (raw < 0.0) raw = 0.0;
+    m->iout = raw * ADC_A_PER_LSB_IOUT;
+}
+
+void board_bypass_set(int closed)
+{
+    HAL_GPIO_WritePin(BYPASS_RELAY_PORT, BYPASS_RELAY_PIN,
+                      closed ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+void board_pwm_apply2(int mode, double duty)
+{
+    uint32_t c;
+
+    if (mode != 1 || duty <= 0.0) {
+        HAL_HRTIM_WaveformOutputStop(&hhrtim,
+            HRTIM_OUTPUT_TC1 | HRTIM_OUTPUT_TC2);
+        pwm_mode2 = 0;
+        return;
+    }
+    if (pwm_mode2 == 0) {
+        HAL_HRTIM_WaveformOutputStart(&hhrtim, HRTIM_OUTPUT_TC1 | HRTIM_OUTPUT_TC2);
+    }
+    pwm_mode2 = mode;
+    c = (uint32_t)(duty * (double)PWM_PERIOD);
+    pwm_cmp_c = c;
+    __HAL_HRTIM_SETCOMPARE(&hhrtim, HRTIM_TIMERINDEX_TIMER_C, HRTIM_COMPAREUNIT_1, c);
 }
 
 void board_pwm_apply(int mode, double duty)

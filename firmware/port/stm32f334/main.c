@@ -1,6 +1,7 @@
 /* main.c -- STM32F334 application main loop
  *
- * Control loop: 20 kHz (TIM6 interrupt) -> app_step -> HRTIM duty.
+ * Control loop: 20 kHz (TIM6 interrupt) -> app_step_all -> HRTIM duty
+ * (stage 1 + stage 2) and bypass relay.
  * Housekeeping: 1 kHz CAN receive + watchdog + status frame every 100 ms.
  * Bench mode: if no valid BMS command arrives within 1 s, the board runs
  * the same Vref sequence as the Simulink test, so it can be demonstrated
@@ -19,12 +20,18 @@ static uint8_t sts_alive;
 
 void board_control_isr(void)
 {
-    double vin, vout, il, duty;
+    board_meas_t m;
+    app_input_t in;
+    app_output_t out;
 
     now_s += 50e-6;                       /* 20 kHz */
-    board_measure(&vin, &vout, &il);
-    duty = app_step(&app, vin, vout, il, now_s, board_now_ms());
-    board_pwm_apply(app.ctrl.mode, duty);
+    board_measure_all(&m);
+    in.vin = m.vin; in.v1 = m.v1; in.v2 = m.v2;
+    in.il1 = m.il1; in.il2 = m.il2; in.iout = m.iout;
+    app_step_all(&app, &in, now_s, board_now_ms(), &out);
+    board_pwm_apply(out.mode1, out.duty1);
+    board_pwm_apply2(out.mode2, out.duty2);
+    board_bypass_set(out.bypass);
 
     HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_5);
 }

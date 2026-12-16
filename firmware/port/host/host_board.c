@@ -116,6 +116,28 @@ void board_measure(double *vin, double *v, double *il)
     *il = iL;
 }
 
+/* Single-stage host plant: mirror V1 onto V2 and leave the buck idle. */
+void board_measure_all(board_meas_t *m)
+{
+    m->vin = vin_dut;
+    m->v1 = vout;
+    m->v2 = vout;
+    m->il1 = iL;
+    m->il2 = 0.0;
+    m->iout = vout / R_LOAD;
+}
+
+void board_pwm_apply2(int mode, double duty)
+{
+    (void)mode;
+    (void)duty;
+}
+
+void board_bypass_set(int closed)
+{
+    (void)closed;
+}
+
 void board_pwm_apply(int mode, double duty)
 {
     mode_now = mode;

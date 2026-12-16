@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build and run firmware host tests
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          make -C firmware test | tee dist/test.log
+
+      - name: Check protocol frames
+        run: python3 tools/check_protocol.py simulink/out/frames.txt | tee dist/protocol.log
+
+      - name: Build release artifacts
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          git archive --format=zip --prefix="bms-dcdc-${TAG}/" \
+            -o "dist/bms-dcdc-${TAG}-source.zip" HEAD
+          cp firmware/build/fsbb_host dist/fsbb_host-linux-x86_64
+          cp firmware/build/fsbb_cascade_test dist/fsbb_cascade_test-linux-x86_64
+          (cd dist && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\0' \
+             | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+          ls -lh dist
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          files: |
+            dist/bms-dcdc-*-source.zip
+            dist/fsbb_host-linux-x86_64
+            dist/fsbb_cascade_test-linux-x86_64
+            dist/test.log
+            dist/protocol.log
+            dist/SHA256SUMS.txt

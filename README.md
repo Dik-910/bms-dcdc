@@ -1,5 +1,8 @@
 # 48 V 储能系统：BMS 与双向四开关 Buck-Boost 协同控制
 
+[![CI](https://github.com/Dik-910/bms-dcdc/actions/workflows/ci.yml/badge.svg)](https://github.com/Dik-910/bms-dcdc/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Dik-910/bms-dcdc?display_name=tag)](https://github.com/Dik-910/bms-dcdc/releases)
+
 一个把 **BMS 电池管理** 与 **双向四开关 Buck-Boost（FSBB）** 接成完整系统的工程仓库：
 BMS 通过 CAN 下发电压/电流包络，DC-DC 在 12–60 V 全范围自动选择 Buck / Boost / 混合模式，
 用一套可移植到固件的控制律完成闭环，并在 BMS 失效时安全停机。
@@ -84,11 +87,11 @@ bms-dcdc/
 │   ├── csrc/
 │   │   ├── fsbb_ctrl.c/.h           同一控制律的 C 实现
 │   └── out/                         仿真波形 PNG 与 CSV
-├── firmware/                        上板 C 固件（与仿真同一套控制律）
-│   ├── core/                        fsbb_ctrl / can_protocol / app（可移植）
-│   ├── port/host/                   100 ns 开关级对象 + 虚拟 CAN（主机验证）
-│   ├── port/stm32f334/              HRTIM + ADC + bxCAN 参考实现
-│   └── test/host_main.c             协议/闭环/失效安全自测
+├── firmware/                        上板 C 固件（与仿真同一套控制律，含两级版本）
+│   ├── core/                        fsbb_ctrl / buck_ctrl / vref_split / bypass_ctrl / app
+│   ├── port/host/                   100 ns 开关级对象 + 虚拟 CAN（单级与两级）
+│   ├── port/stm32f334/              HRTIM + ADC + bxCAN 参考实现（两级）
+│   └── test/                        host_main.c（单级）+ cascade_main.c（两级）
 
 ```
 
@@ -181,13 +184,17 @@ probe_bigstep    % 60 V→3.3 V 大信号：V1 瞬时最低 6.56 V，V2 峰值 3
 
 ```bash
 cd firmware
-make run          # gcc：CRC/帧向量、闭环 Vref 阶梯、500 ms 心跳失效
-make arm CUBEF3=/path/to/STM32CubeF3   # 交叉编译到 STM32F334
+make test         # 单级 + 两级：CRC/帧向量、闭环 Vref 阶梯、500 ms 心跳失效、
+                  # 自动切换/旁路/Buck OCP、两级 CAN 闭环（全部 PASS）
+make arm CUBEF3=/path/to/STM32CubeF3   # 交叉编译到 STM32F334（需 ARM 工具链）
 ```
 
-`firmware/core` 与 Simulink 是同一套控制律（模式回差、前馈、PI、软启动、
-有源阻尼、限流），`firmware/port/host` 用同拓扑的 100 ns 开关级对象跑闭环，
-用于在不上板的情况下核对固件行为。上板说明见 `firmware/port/stm32f334/README.md`。
+`firmware/core` 与 Simulink 是同一套控制律（两级版本包含 `BuckCtrl.m` 对应的
+`buck_ctrl.c`、`VrefSplit.m` 对应的 `vref_split.c`、`BypassGate.m` 对应的
+`bypass_ctrl.c`），`firmware/port/host` 用同拓扑的 100 ns 开关级对象跑闭环，
+用于在不上板的情况下核对固件行为。Windows 下 gcc 所在目录需加入 `PATH`，并用
+`mingw32-make test`。上板说明见 `firmware/port/stm32f334/README.md`（STM32 端口
+未上板验证；采样系数、引脚和 ISR 预算需按实际板子核对）。
 
 ### 5. C 控制律自测
 
@@ -434,9 +441,10 @@ CAN 接收采用 **alive 计数** 而不是“有没有收到帧”：
 5. **死区量化**：200 ns 死区受 100 ns 步长量化，实测约 400 ns，高频下会略微降低增益。
 6. **模型依赖**：`fsbb_vref_auto.slx` 由第三方 `FSBB.slx` 生成，后者不随仓库分发；
    克隆后需自备同名底座，否则只能用平均值模型。
-7. **硬件未验证**：`firmware/` 的 STM32F334 端口是可编译的参考实现，但本机没有
-   ARM 工具链，未上板验证；已验证的是主机 `make run`（同一套 core + 开关级对象）。
-   BMS 固件、CAN 收发、HIL 仍未跑通，见路线图。
+7. **硬件未验证**：`firmware/` 的 STM32F334 端口是参考实现（两级 HRTIM/ADC/旁路
+   已接入代码），但本机没有 ARM 工具链与 STM32CubeF3，**未交叉编译、未上板验证**；
+   已验证的是主机 `make test`（单级 + 两级：同一套 core + 开关级对象 + 虚拟 CAN）。
+   BMS 固件、真实 CAN 收发、HIL 仍未跑通，见路线图。
 8. **两级实验边界**：开关级级联已覆盖稳态五点、短路/过流、负载跳变、60→3.3 V 大信号
    （`probe_casc_sw` / `probe_ocp` / `probe_load2` / `probe_bigstep`）；尚未覆盖第二级效率、
    同步整流管反向恢复，以及把二级 Buck 换成真实驱动芯片后的环路延迟。平均值联合模型里
@@ -451,6 +459,24 @@ CAN 接收采用 **alive 计数** 而不是“有没有收到帧”：
 - [ ] HIL（dSPACE/Speedgoat 或 STM32 + 功率级）闭环
 - [ ] 预充电路径与软启动参数整定
 - [ ] 峰值电流模式内环替换有源阻尼（参考 TI PMP23421）
+
+---
+
+## 版本发布
+
+[Releases](https://github.com/Dik-910/bms-dcdc/releases) 页面的 `vX.Y.Z` 是本项目对外
+发布的正式版本包；推送 `v*` 标签会触发 `.github/workflows/release.yml`，自动重新跑
+固件主机测试并创建/更新 Release（附发布源码压缩包）。规则：
+
+- 小修/文档：直接提交 `main`，不发版；
+- 控制律、模型接口、固件行为有较大更新：先更新 `README`/`docs` 与测试结果，打新标签并推送：
+
+```bash
+git tag -a v0.6.0 -m "release: ..." && git push origin v0.6.0
+```
+
+- 每个版本建议在 Releases 里写明：改了什么、验证结果（`make test`、MATLAB 场景）、已知限制；
+- 已存在的 `v*` 标签如需重发，先删掉远端标签再重新推（`release.yml` 会更新同名 Release）。
 
 ---
 
